@@ -21894,6 +21894,8 @@ def admin_create_delivery_from_job(
     # Commit del delivery (DB externa) PRIMERO: si falla, el AuditLog local no
     # se escribe y no queda fila de auditoría huérfana. El Job local solo se
     # leyó, nunca se muta, así que un fallo acá no corrompe estado local.
+    from delivery_expiry import stamp_publication
+    stamp_publication(delivery, now, content_changed=existing is None or bool(content_changed))
     ddb.commit()
     ddb.refresh(delivery)
 
@@ -22778,6 +22780,10 @@ def portal_get_items(
             "awaiting_review": bool(
                 d.content_updated_at and d.approved_at is None
             ),
+            # Reloj de conservación. La URL firmada de arriba sigue su propio
+            # expires_at_ts; esto es el día en que el archivo sale del portal.
+            "expires_at": d.expires_at.isoformat() if getattr(d, "expires_at", None) else None,
+            "downloaded": bool(getattr(d, "download_count", 0) or 0),
         })
 
     return {
@@ -22941,6 +22947,15 @@ async def portal_download_file(
         ddb, request, portal_id=portal_id, delivery=delivery,
         delivery_id=delivery_id, file_type=file_type, outcome="url_issued",
     )
+    try:
+        from delivery_expiry import record_successful_download
+        record_successful_download(ddb, delivery.id)
+    except Exception:
+        logger.warning("[PORTAL] no se pudo contar la descarga delivery=%s", delivery_id)
+        try:
+            ddb.rollback()
+        except Exception:
+            pass
     return JSONResponse(content={"status": "ready", "url": url}, headers={"Cache-Control": "private, no-store"})
 
 

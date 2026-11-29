@@ -1313,6 +1313,21 @@ def _reap_all_stuck_inner(threshold_min: int) -> int:
             except Exception as e:
                 logger.warning("[REAPER] delivery retention sweep failed: %s", e)
 
+            # Separate from the inventory above. Off unless the operator turns
+            # the job on; even then deletion stays behind its own flag.
+            if os.environ.get("DELIVERY_EXPIRY_JOB_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+                try:
+                    from delivery_expiry import maybe_run_from_reaper
+                    _exp = maybe_run_from_reaper()
+                    if _exp.get("status") != "disabled":
+                        logger.info(
+                            "[REAPER] delivery expiry status=%s scanned=%s would_delete=%s deleted=%s notices_sent=%s",
+                            _exp.get("status"), _exp.get("scanned"), _exp.get("would_delete"),
+                            _exp.get("deleted"), _exp.get("notices_sent"),
+                        )
+                except Exception as e:
+                    logger.warning("[REAPER] delivery expiry sweep failed: %s", e)
+
         # Decide scheduling while this replica owns the sweep, but do NOT
         # perform network HEAD requests while its work transaction/lock
         # connection remain open. The audit runs after cleanup in finally.

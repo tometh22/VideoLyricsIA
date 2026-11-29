@@ -517,6 +517,14 @@
     font-weight: 500;
     letter-spacing: 0.02em;
   }
+  .expiry-note {
+    margin: 0.5rem 0 0;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--text-2);
+  }
+  .expiry-note.expiring { color: #fbbf24; }
+  .expiry-note.expired { color: #f87171; }
 
   .files {
     display: grid;
@@ -2314,6 +2322,64 @@ function renderFooter() {
   </div>`;
 }
 
+// BEGIN expiry-countdown
+// Misma cuenta que lyricgen/frontend/src/lib/portalExpiry.js. La fecha visible
+// es el último instante inclusive en America/Argentina/Buenos_Aires.
+const PORTAL_EXPIRY_COPY = {
+  es: {
+    normal: (days, date) => `Disponible para descargar hasta el ${date}. Quedan ${days} días.`,
+    expiring: (phrase, date) => `Este archivo se eliminará el ${date}. ${phrase} para descargarlo.`,
+    expired: (date) => `El plazo de descarga venció el ${date}. Si el archivo sigue visible, descargalo ahora: puede dejar de estar disponible.`,
+  },
+};
+const EXPIRY_DAY_MS = 24 * 60 * 60 * 1000;
+
+function expiryPhrase(days, withinDay) {
+  if (withinDay) return "Queda menos de un día";
+  if (days === 1) return "Queda 1 día";
+  return `Quedan ${days} días`;
+}
+
+function formatExpiryDate(instant) {
+  const label = new Intl.DateTimeFormat("es-AR", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(instant);
+  return label || null;
+}
+
+function portalExpiryCountdown(version, now = new Date(), locale = "es") {
+  const raw = version && version.expires_at;
+  if (!raw) return null;
+  const expires = new Date(raw);
+  if (Number.isNaN(expires.getTime())) return null;
+  const copy = PORTAL_EXPIRY_COPY[locale] || PORTAL_EXPIRY_COPY.es;
+  const remaining = expires.getTime() - now.getTime();
+  const lastInstant = new Date(expires.getTime() - 1);
+  const dateLabel = formatExpiryDate(lastInstant);
+  if (!dateLabel) return null;
+  if (remaining <= 0) {
+    return { state: "expired", days: 0, dateLabel, withinDay: false, message: copy.expired(dateLabel) };
+  }
+  const days = Math.ceil(remaining / EXPIRY_DAY_MS);
+  const withinDay = remaining < EXPIRY_DAY_MS;
+  const state = remaining <= 7 * EXPIRY_DAY_MS ? "expiring" : "normal";
+  const message = state === "normal"
+    ? copy.normal(days, dateLabel)
+    : copy.expiring(expiryPhrase(days, withinDay), dateLabel);
+  return { state, days, dateLabel, withinDay, message };
+}
+
+function expiryNoteHtml(version, now) {
+  const info = portalExpiryCountdown(version, now || new Date());
+  if (!info) return "";
+  const extra = version && version.downloaded ? " Este archivo ya fue descargado." : "";
+  return `<p class="expiry-note ${info.state}" data-expiry-state="${info.state}">${escapeHtml(info.message + extra)}</p>`;
+}
+// END expiry-countdown
+
 // ───── Version row (inline inside song-block) ─────
 function renderVersionRow(song, version, versionIdx) {
   const totalVersions = (song.versions || []).length;
@@ -2497,6 +2563,7 @@ function renderVersionRow(song, version, versionIdx) {
         <div class="version-row-actions">${actionsHtml}</div>
       </div>
       <div class="files">${filesHtml}</div>
+      ${expiryNoteHtml(version)}
       ${changesHtml}
     </div>
   </div>`;
