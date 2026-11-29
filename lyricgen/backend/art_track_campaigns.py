@@ -1322,6 +1322,11 @@ def process_delivery_batch(operation_id: str) -> dict[str, int]:
                         active.approved_at = None; active.approved_by_label = None
                     if changed or active.content_updated_at is None:
                         active.content_updated_at = _now()
+                    from delivery_expiry import stamp_publication
+                    stamp_publication(
+                        active, active.added_at,
+                        content_changed=bool(is_new_delivery or changed),
+                    )
                     # A campaign send attests the selected cut, not every client
                     # request predating it. Only the requests the operator ticked in
                     # the send (and that still pass the same rule the worker just

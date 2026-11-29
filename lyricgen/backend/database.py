@@ -1555,6 +1555,17 @@ class Delivery(Base):
     # the operator's manual override (delivery_snapshots.is_hidden_from_client).
     # Lives on the shared row because the portal is served by another backend.
     client_visibility = Column(String(10), nullable=True)
+    # Publication clock for the 30-day portal promise. Null until the migration
+    # or the next publish stamps it. The expiry job never deletes a null clock.
+    expires_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    # Aggregate download record only: no IP, user-agent or account.
+    download_count = Column(Integer, nullable=False, default=0, server_default="0")
+    first_downloaded_at = Column(DateTime(timezone=True), nullable=True)
+    last_downloaded_at = Column(DateTime(timezone=True), nullable=True)
+    notice_7d_sent_at = Column(DateTime(timezone=True), nullable=True)
+    notice_1d_sent_at = Column(DateTime(timezone=True), nullable=True)
+    # 'expired' when the expiry job hid the row. Operator soft-deletes stay null.
+    removal_reason = Column(String(20), nullable=True)
 
     def to_dict(self):
         return {
@@ -1581,6 +1592,15 @@ class Delivery(Base):
             ),
             "stale_reason": self.stale_reason,
             "client_visibility": self.client_visibility or "auto",
+            "expires_at": self.expires_at.isoformat() if self.expires_at else None,
+            "download_count": int(self.download_count or 0),
+            "first_downloaded_at": (
+                self.first_downloaded_at.isoformat() if self.first_downloaded_at else None
+            ),
+            "last_downloaded_at": (
+                self.last_downloaded_at.isoformat() if self.last_downloaded_at else None
+            ),
+            "removal_reason": self.removal_reason,
         }
 
 
@@ -2857,6 +2877,14 @@ def _migrate_user_columns():
         "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS stale_since TIMESTAMPTZ",
         "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS stale_reason VARCHAR(40)",
         "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS client_visibility VARCHAR(10)",
+        "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ",
+        "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS download_count INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS first_downloaded_at TIMESTAMPTZ",
+        "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS last_downloaded_at TIMESTAMPTZ",
+        "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS notice_7d_sent_at TIMESTAMPTZ",
+        "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS notice_1d_sent_at TIMESTAMPTZ",
+        "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS removal_reason VARCHAR(20)",
+        "CREATE INDEX IF NOT EXISTS ix_deliveries_expires_at ON deliveries(expires_at)",
         "ALTER TABLE delivery_change_requests ADD COLUMN IF NOT EXISTS resolved_by_revision INTEGER",
         "ALTER TABLE delivery_change_requests ADD COLUMN IF NOT EXISTS resolution_source VARCHAR(20)",
         # Categoría del error para el dashboard de actividad (PR telemetría).

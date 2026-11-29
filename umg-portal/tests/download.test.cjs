@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.template.html'), 'utf8');
 const downloadCode = html.slice(html.indexOf('async function downloadDelivery('), html.indexOf('// ───── Approve / Reject'));
-const rowCode = html.slice(html.indexOf('function renderVersionRow('), html.indexOf('// Open the same post-render editor'));
+const rowCode = html.slice(html.indexOf('// BEGIN expiry-countdown'), html.indexOf('// Open the same post-render editor'));
 const approvalCode = html.slice(html.indexOf('async function approveDelivery('), html.indexOf('// ───── Lightbox'));
 
 function response(status, body) {

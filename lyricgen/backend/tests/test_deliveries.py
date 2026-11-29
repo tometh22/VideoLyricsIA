@@ -1917,3 +1917,88 @@ def test_items_identifies_its_portal_scope(client, admin_token, approved_job, al
         assert res.json()["portal_id"] == portal, (
             f"el listado de {portal} no se identifica; el portal falla cerrado"
         )
+
+
+def _as_utc(value):
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def test_publication_starts_a_countdown_and_a_download_is_counted_without_identity(
+    client, admin_token, approved_job, all_r2_files_present, db, monkeypatch,
+):
+    """Publicar abre 30 días, republicar los reinicia y la descarga solo suma un contador."""
+    from datetime import timedelta
+    from database import Delivery
+
+    monkeypatch.setattr(
+        "storage.generate_signed_url", lambda *_args, **_kwargs: "https://files.example/signed",
+    )
+    created = client.post(
+        f"/admin/deliveries/from-job/{approved_job.job_id}",
+        headers=auth(admin_token), json={},
+    )
+    assert created.status_code == 200, created.text
+    delivery_id = created.json()["delivery_id"]
+    db.expire_all()
+    row = db.get(Delivery, delivery_id)
+    first_expiry = _as_utc(row.expires_at)
+    assert abs(first_expiry - (datetime.now(timezone.utc) + timedelta(days=30))) < timedelta(minutes=2)
+    assert row.download_count == 0
+
+    row.download_count = 2
+    row.first_downloaded_at = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    row.notice_7d_sent_at = datetime(2026, 11, 2, tzinfo=timezone.utc)
+    row.expires_at = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    db.commit()
+    resent = client.post(
+        f"/admin/deliveries/from-job/{approved_job.job_id}",
+        headers=auth(admin_token), json={},
+    )
+    assert resent.status_code == 200, resent.text
+    db.expire_all()
+    row = db.get(Delivery, delivery_id)
+    assert _as_utc(row.expires_at) > first_expiry
+    assert row.download_count == 2
+    assert row.notice_7d_sent_at is None
+
+    _edit_the_render(db, approved_job)
+    revised = client.post(
+        f"/admin/deliveries/from-job/{approved_job.job_id}",
+        headers=auth(admin_token), json={},
+    )
+    assert revised.status_code == 200, revised.text
+    db.expire_all()
+    row = db.get(Delivery, delivery_id)
+    assert row.download_count == 0 and row.first_downloaded_at is None
+
+    listed = client.get("/api/deliveries/items", headers={"X-Portal-Token": PORTAL_TOKEN})
+    version = next(
+        v for song in listed.json()["songs"] for v in song["versions"] if v["delivery_id"] == delivery_id
+    )
+    assert version["expires_at"]
+    assert version["downloaded"] is False
+    for _click in range(2):
+        downloaded = client.post(
+            f"/api/deliveries/{delivery_id}/download/video",
+            headers={"X-Portal-Token": PORTAL_TOKEN},
+        )
+        assert downloaded.status_code == 200, downloaded.text
+        assert downloaded.json()["url"].startswith("https://files.example/")
+    db.expire_all()
+    row = db.get(Delivery, delivery_id)
+    assert row.download_count == 2
+    assert row.first_downloaded_at == row.last_downloaded_at or row.last_downloaded_at >= row.first_downloaded_at
+    listed = client.get("/api/deliveries/items", headers={"X-Portal-Token": PORTAL_TOKEN})
+    version = next(v for song in listed.json()["songs"] for v in song["versions"] if v["delivery_id"] == delivery_id)
+    assert version["downloaded"] is True
+    # Vencido pero todavía visible: la descarga firmada no se corta.
+    row.expires_at = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    db.commit()
+    still = client.post(
+        f"/api/deliveries/{delivery_id}/download/video",
+        headers={"X-Portal-Token": PORTAL_TOKEN},
+    )
+    assert still.status_code == 200, still.text
+    assert still.json()["url"].startswith("https://files.example/")

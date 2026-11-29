@@ -249,6 +249,39 @@ def send_umg_publication_notice(
     _send_email(to, subject, _wrap_template(content))
 
 
+def send_delivery_expiry_notice(to: str, *, portal_id: str | None, kind: str, items: list, portal_url: str):
+    """Remind a portal contact that published files are approaching their removal date.
+
+    The link is the public portal home, never a signed download URL. Called only
+    from the expiry job when ``DELIVERY_EXPIRY_NOTICES_ENABLED`` is on.
+    """
+    esc = html.escape
+    portal = _PORTAL_LABELS.get((portal_id or "").lower())
+    when = "mañana" if kind == "1d" else "en 7 días"
+    rows = []
+    for item in (items or [])[:30]:
+        song = " ".join(str(item.get("song") or "").split()) or "una canción"
+        artist = " ".join(str(item.get("artist") or "").split())
+        label = song if not artist else f"{song} — {artist}"
+        rows.append(f"<li>{esc(label[:180])}</li>")
+    content = f"""
+    <h2 style="color:#fff;margin:0 0 16px;">La descarga vence {esc(when)}</h2>
+    <p>Estos archivos publicados en el portal{f" de {esc(portal)}" if portal else ""}
+    se eliminan {esc(when)}. Conviene descargarlos antes de esa fecha.</p>
+    <ul style="margin:8px 0 0 18px;padding:0;">{''.join(rows)}</ul>
+    {_button(portal_url, "Abrir el portal")}
+    <p style="margin-top:16px;color:#888;font-size:13px;">
+      Después del vencimiento el archivo puede dejar de estar disponible.
+      Este aviso no incluye enlaces de descarga.
+    </p>
+    """
+    count = len(items or [])
+    subject = f"Genly · {count} archivo{'s' if count != 1 else ''} del portal vence{'n' if count != 1 else ''} {when}"
+    if portal:
+        subject += f" ({portal})"
+    _send_email(to, subject, _wrap_template(content))
+
+
 def send_welcome(email: str, username: str):
     """Send welcome email after registration."""
     content = f"""

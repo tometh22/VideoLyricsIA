@@ -95,16 +95,63 @@ token compartido existente. Para aislamiento
 criptográfico completo, definir `DELIVERY_PORTAL_TOKEN_CHILE` antes de entregar
 el acceso.
 
-La retención de entregables es de 60 días por defecto:
+La promesa al cliente es de **30 días desde la publicación** al portal
+(`DELIVERY_PORTAL_RETENTION_DAYS`, default 30). El reloj es `deliveries.added_at`:
+publicar o republicar lo reinicia y limpia los avisos. Un reenvío del mismo
+corte conserva el registro de descargas; un corte nuevo lo pone en cero. Cada
+fila muestra en el portal los días que quedan, la fecha de vencimiento en
+Argentina y el estado normal / por vencer / vencido. La descarga firmada sigue
+funcionando mientras la fila esté visible.
+
+El stock que ya estaba publicado y cuyo vencimiento natural (publicación + 30
+días) cae antes del 29 de diciembre de 2026 queda disponible hasta el final de
+ese día (ART). Esa gracia vive solo en el backfill de la migración
+`c0a7e3b91d54`; una publicación nueva no la hereda. La migración toca únicamente
+`deliveries` y es reversible. Hay que aplicarla a la base compartida
+(`DELIVERIES_DATABASE_URL`) **antes** de desplegar una API que lea estas
+columnas: si no, el SELECT del portal falla.
 
 ```text
-DELIVERY_RETENTION_DAYS=60
+DELIVERY_PORTAL_RETENTION_DAYS=30
+DELIVERY_EXPIRY_JOB_ENABLED=0          # el reaper ni siquiera llama al job
+DELIVERY_EXPIRY_DELETE_ENABLED=0       # aunque el job corra, no oculta ni borra
+DELIVERY_EXPIRY_NOTICES_ENABLED=0      # no manda mail
+DELIVERY_EXPIRY_QUIET_HOURS_ART=16-18,22-24
 ```
 
-El reaper ejecuta el sweep una vez por día bajo lock multi-réplica. Oculta las
-filas vencidas y borra únicamente los cinco nombres de salida publicados en
-R2. Nunca elimina `inputs/`, porque el editor y los reintentos necesitan el
-audio fuente. Un fallo de R2 deja la fila elegible para reintento.
+Desde el 18/09/2026 el barrido histórico `delivery_retention` (60 días,
+`DELIVERY_RETENTION_DAYS`) **solo inventaría**. Este cambio no lo modifica: no
+oculta filas ni borra objetos. El job nuevo es aparte y, con las flags de
+arriba apagadas, tampoco borra ni avisa. Con el borrado apagado escribe un
+manifiesto de las keys que borraría (ProRes vigente, `.published-*`, MP4 /
+shorts / thumbs, `.vN` y `.portal-prores/`). Para verlo sin borrar:
+
+```bash
+cd lyricgen/backend
+ENVIRONMENT=development python3 scripts/delivery_expiry_dry_run.py
+# dentro de 16–18 o 22–24 ART, el informe igual no borra:
+ENVIRONMENT=development python3 scripts/delivery_expiry_dry_run.py --ignore-quiet-hours
+```
+
+`ENVIRONMENT=test` se niega siempre. `--apply` exige
+`DELIVERY_EXPIRY_DELETE_ENABLED` y no se puede combinar con
+`--ignore-quiet-hours`. Aunque el borrado esté prendido, no se toca una entrega
+sin `expires_at`, pendiente de aprobación del cliente, con `stale_since`, oculta,
+con un pedido de cambio abierto, o cuyo job local no esté exactamente `done`. Que el
+job no exista en esta base no frena el borrado (las campañas viven en la otra);
+si la consulta de jobs falla, si la lista de protección del reaper no se puede
+leer, o si `railway/r2-guard.toml` está presente pero ilegible, no se borra
+nada. Nunca se borran `inputs/` ni objetos fuera del allowlist de esa entrega.
+Si otra entrega viva comparte el job, se conservan los archivos de trabajo,
+`.vN` y la caché `.portal-prores/`; solo puede salir un `.published-*` que
+nadie más referencia. Un soft-delete del operador no se limpia. Si el listado
+de R2 falla o pasa de 500 keys, se borran menos objetos, nunca más.
+
+Los avisos (7 días y 1 día) reutilizan los destinatarios de
+`UMG_PUBLISH_NOTIFY_RECIPIENTS` / `_ARGENTINA` / `_CHILE` y el gate de staging
+del mailer. Con la lista vacía, SMTP apagado o un destinatario fuera del gate,
+no se envía ni se marca como enviado. El mail no lleva URL firmada. El
+manifiesto no lleva artista ni canción.
 
 ## Vercel y DNS
 
