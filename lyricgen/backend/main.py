@@ -23183,11 +23183,16 @@ async def admin_list_change_requests(
         for d in (ddb.query(Delivery).filter(Delivery.id.in_(delivery_ids)).all() if delivery_ids else [])
     }
     # Resolver: resolved_by_user_id referencia los users de la DB de deliveries
-    # (prod cuando es externa) → resolver sobre ddb.
-    users_by_id = {
-        u.id: u
-        for u in (ddb.query(User).filter(User.id.in_(user_ids)).all() if user_ids else [])
-    }
+    # (prod cuando es externa) → resolver sobre ddb. Ese rol sólo puede leer
+    # users(id, username); la fila entera es permission denied.
+    resolver_names = {}
+    if user_ids:
+        resolver_names = {
+            user_id: username
+            for user_id, username in ddb.query(User.id, User.username)
+            .filter(User.id.in_(user_ids))
+            .all()
+        }
     # Reincidencias: un pedido que repite un punto (mismo tiempo o mismo
     # texto) de un pedido YA CERRADO de la misma entrega. Es la medida de
     # "se cerró a medias"; no bloquea nada.
@@ -23269,7 +23274,6 @@ async def admin_list_change_requests(
     items = []
     for cr in crs:
         d = deliveries_by_id.get(cr.delivery_id)
-        resolver = users_by_id.get(cr.resolved_by_user_id) if cr.resolved_by_user_id else None
         job = jobs_by_jobid.get(d.job_id) if d and d.job_id else None
         owner = owners_by_id.get(job.user_id) if job and job.user_id else None
         portal_id = (d.portal_id or "argentina") if d else "argentina"
@@ -23304,7 +23308,10 @@ async def admin_list_change_requests(
             "updated_at": cr.updated_at.isoformat() if cr.updated_at else None,
             "resolved_at": cr.resolved_at.isoformat() if cr.resolved_at else None,
             "resolution_note": cr.resolution_note,
-            "resolved_by": resolver.username if resolver else None,
+            "resolved_by": (
+                resolver_names.get(cr.resolved_by_user_id)
+                if cr.resolved_by_user_id else None
+            ),
             "resolved_by_revision": cr.resolved_by_revision,
             "resolution_source": cr.resolution_source,
             "recurrences": recurrences_by_request.get(cr.id, []),

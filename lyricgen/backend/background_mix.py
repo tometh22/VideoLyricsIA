@@ -25,9 +25,10 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Iterable, Optional
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from database import AIProvenance, BatchCampaign, Delivery, Job
+from database import AIProvenance, BatchCampaign, Delivery, Job, note_peer_read_failure
 
 ART_TRACK_LABEL = "art track"
 NO_CAMPAIGN_PREFIX = "sin_campana:"
@@ -140,12 +141,20 @@ def build_mix(deliveries_db: Session, local_db: Session, peer_db: Optional[Sessi
     job_ids = sorted(first)
     jobs = _load_jobs(local_db, job_ids)
     from_peer = 0
+    peer_unavailable = False
     if peer_db is not None:
         missing = [j for j in job_ids if j not in jobs]
         if missing:
-            peer_jobs = _load_jobs(peer_db, missing)
-            from_peer = len(peer_jobs)
-            jobs.update(peer_jobs)
+            try:
+                peer_jobs = _load_jobs(peer_db, missing)
+            except SQLAlchemyError as exc:
+                # Sin jobs/ai_provenance del peer el mix sigue con lo local.
+                # No se mezcla un lote a medias ni se escribe nada.
+                note_peer_read_failure(peer_db, exc)
+                peer_unavailable = True
+            else:
+                from_peer = len(peer_jobs)
+                jobs.update(peer_jobs)
 
     groups: dict[str, dict] = {}
     items = []
@@ -212,5 +221,6 @@ def build_mix(deliveries_db: Session, local_db: Session, peer_db: Optional[Sessi
         "excluded_art_tracks": excluded_art_tracks,
         "jobs_from_peer": from_peer,
         "jobs_not_found": not_found,
-        "single_environment": peer_db is None,
+        "single_environment": peer_db is None or peer_unavailable,
+        "peer_unavailable": peer_unavailable,
     }
