@@ -710,7 +710,7 @@ body .text-gray-600 { color: #777D90; }
   .wizard-preview-stage { position: static !important; width: min(100%, 720px) !important; margin-inline: auto; }
   .wizard-controls-panel { height: auto !important; overflow: visible !important; padding-bottom: 0 !important; }
   body.editor-focus-mode .wizard-workspace { display: flex !important; height: 100% !important; overflow: hidden !important; padding-bottom: 0 !important; }
-  body.editor-focus-mode .wizard-workspace-grid { display: grid !important; grid-template-columns: minmax(260px, 320px) minmax(0, 1fr) !important; height: 100% !important; overflow: hidden !important; }
+  body.editor-focus-mode .wizard-workspace-grid { display: grid !important; grid-template-columns: minmax(260px, .9fr) minmax(0, 1.1fr) !important; height: 100% !important; overflow: hidden !important; }
   body.editor-focus-mode .wizard-preview-stage { position: sticky !important; top: 16px !important; width: 100% !important; margin-inline: 0 !important; }
   body.editor-focus-mode .wizard-controls-panel { height: 100% !important; overflow-y: auto !important; padding-bottom: 96px !important; }
 }
@@ -947,3 +947,15 @@ body .text-gray-600 { color: #777D90; }
 }
 .fin-cuota:hover { border-color: #c7bfff; }
 .fin-cuota.is-active { border-color: #7557ff; box-shadow: 0 0 0 3px rgba(117, 87, 255, .14); }
+
+/* Enlarge the existing monitor and player together; never clone audio/canvas. */
+.wizard-preview-stage:fullscreen {
+  display: flex; flex-direction: column; justify-content: center;
+  align-self: auto; height: 100%; overflow: auto; padding: 24px;
+  background: #080a12; border: 0; border-radius: 0;
+}
+.wizard-preview-stage:fullscreen [data-testid="native-lyric-preview"] {
+  width: min(100%, calc((100dvh - 220px) * var(--preview-aspect, 1.7778)));
+  margin-inline: auto;
+}
+.wizard-preview-stage:fullscreen > * { flex-shrink: 0; }

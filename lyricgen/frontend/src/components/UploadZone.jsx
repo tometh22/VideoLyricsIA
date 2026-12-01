@@ -474,6 +474,31 @@ export default function UploadZone({
   // animation control again. The toggle pill above the preview lets
   // the operator override either way.
   const [previewFace, setPreviewFace] = useState("lyrics");
+  const previewStageRef = useRef(null);
+  const fullscreenButtonRef = useRef(null);
+  const [previewFullscreen, setPreviewFullscreen] = useState(false);
+  const [previewFullscreenError, setPreviewFullscreenError] = useState("");
+  useEffect(() => {
+    const update = () => setPreviewFullscreen(document.fullscreenElement === previewStageRef.current && Boolean(previewStageRef.current));
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
+  }, []);
+  const togglePreviewFullscreen = async () => {
+    setPreviewFullscreenError("");
+    try {
+      if (document.fullscreenElement === previewStageRef.current) {
+        await document.exitFullscreen();
+        fullscreenButtonRef.current?.focus();
+      } else {
+        if (!previewStageRef.current?.requestFullscreen) throw new Error("fullscreen unavailable");
+        await previewStageRef.current.requestFullscreen();
+        previewStageRef.current.focus();
+      }
+    } catch {
+      setPreviewFullscreenError("No se pudo ampliar la vista. Volvé a intentarlo.");
+    }
+  };
+
   // Discoverability fix (incidente Clari 19-jul, "no encuentro dónde
   // agrandar el título"): los controles de la portada (Disposición +
   // Tamaño del título) viven AL FONDO del panel de tipografía, debajo
@@ -4103,23 +4128,13 @@ export default function UploadZone({
          (oculta caption de movement/effect que ya no se está editando). */
       (() => {
         const isStep6 = wizardStep === 6 && hasReviewableContent;
-        // QA fix 2026-05-28 (UX, polish, 2nd pass): el operador reportó
-        // que con 168 px el label "Tipografía & Animación" se clippeaba
-        // contra el borde del column (overflow-hidden del scroll
-        // context). Subimos a 200 px — cubre cómodamente todos los
-        // labels en es/en/pt incluso con el icono numérico + padding.
-        // El preview baja a 360-500 px (≈40 px menos) lo cual sigue
-        // bien usable para el operador.
+        // Lyrics review needs a readable monitor, not a thumbnail. Move the
+        // step navigation above the two working columns and share their width.
         const gridCols = isStep6
-          ? "lg:grid-cols-[170px_minmax(200px,260px)_minmax(0,1fr)]"
+          ? "lg:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.1fr)] lg:grid-rows-[auto_minmax(0,1fr)]"
           : "lg:grid-cols-[190px_minmax(0,1fr)_minmax(400px,460px)]";
         const gridGap = isStep6 ? "gap-4" : "gap-6";
-        // Studio focus: when LyricsEditor emits `editor-focus-mode`, collapse
-        // the three-column wizard into a two-column editing workspace. The
-        // step rail disappears, but the live preview stays docked at a compact
-        // 320–400 px so the operator can keep watching the video while the
-        // timeline uses all remaining width. Returning to the regular mode
-        // restores the original three-column wizard automatically.
+        // Keep the same readable split in focus mode, without its step rail.
         return (
         // QA fix 2026-05-28: grid pasa a llenar el alto del padre y a ser
         // su propio scroll context en lg+. items-start mantiene la
@@ -4128,7 +4143,7 @@ export default function UploadZone({
         // lg:min-h-0 deja la grid ocupar el espacio que el flex-col
         // exterior le da. lg:overflow-hidden previene que la grid haga
         // overflow al body — el scroll vive en la columna RIGHT.
-        <div className={`wizard-workspace-grid flex flex-col lg:grid ${gridCols} ${gridGap} [.editor-focus-mode_&]:lg:grid-cols-[clamp(240px,19vw,290px)_minmax(0,1fr)] [.editor-focus-mode_&]:gap-4 items-start lg:items-stretch lg:h-full lg:min-h-0 lg:overflow-hidden lg:flex-1`}>
+        <div className={`wizard-workspace-grid flex flex-col lg:grid ${gridCols} ${gridGap} [.editor-focus-mode_&]:lg:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.1fr)] [.editor-focus-mode_&]:lg:grid-rows-[minmax(0,1fr)] [.editor-focus-mode_&]:gap-4 items-start lg:items-stretch lg:h-full lg:min-h-0 lg:overflow-hidden lg:flex-1`}>
 
         {/* LEFT — step rail (vertical on desktop, horizontal pills on mobile).
             Paso 6 "Lyrics" se ve siempre; está deshabilitado hasta que
@@ -4140,7 +4155,7 @@ export default function UploadZone({
             step 6 para ganar espacio. Operador reportó que no se entendía
             qué era cada paso. Volvemos a mostrar labels SIEMPRE — el
             grid arriba se ajustó a 168 px de sidebar para acomodarlas. */}
-        <nav className="wizard-step-rail flex lg:flex-col gap-1.5 lg:gap-1 overflow-x-auto lg:overflow-visible lg:sticky lg:top-4 w-full lg:w-auto order-first [.editor-focus-mode_&]:hidden">
+        <nav className={`wizard-step-rail flex ${isStep6 ? "lg:col-span-2 lg:flex-row" : "lg:flex-col lg:sticky lg:top-4"} gap-1.5 lg:gap-1 overflow-x-auto lg:overflow-visible w-full lg:w-auto order-first [.editor-focus-mode_&]:hidden`}>
           {_displayWizardSteps.map((s, displayIndex) => {
             const isLyrics = s.id === 6;
             const lyricsDisabled = isLyrics && !hasReviewableContent;
@@ -4188,7 +4203,14 @@ export default function UploadZone({
             editando), y el max-width del contenedor se ajusta al
             grid column (260-320 px). Mantiene sticky para acompañar
             el scroll del timeline en el panel derecho. */}
-        <div className="wizard-preview-stage lg:sticky lg:top-4 space-y-2 min-w-0 w-full">
+        <div ref={previewStageRef} tabIndex={-1} data-testid="wizard-preview-stage" className="wizard-preview-stage lg:sticky lg:top-4 space-y-2 min-w-0 w-full outline-none">
+          {isStep6 && <div className="flex justify-end">
+            <button type="button" ref={fullscreenButtonRef} onClick={togglePreviewFullscreen}
+              aria-pressed={previewFullscreen} className="rounded-lg px-3 py-2 text-xs text-white ring-1 ring-white/20 hover:bg-white/10">
+              {previewFullscreen ? "Salir de pantalla completa" : "Pantalla completa"}
+            </button>
+          </div>}
+          {previewFullscreenError && <p role="status" className="text-xs text-amber-200">{previewFullscreenError}</p>}
           {/* UI v1.1 (2026-05-30): toggle pill — "Letra / Portada". The
               central preview shows whichever face is selected; the bottom
               fan-out of states (Lyrics editor, batch progress, ready, etc.)
