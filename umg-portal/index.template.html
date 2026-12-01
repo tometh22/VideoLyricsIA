@@ -553,6 +553,14 @@
     font-variant-numeric: tabular-nums;
   }
   .prores-prepare-btn { cursor: pointer; text-align: left; }
+  .file-cell { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+  .file-retry {
+    align-self: flex-start;
+    background: none; border: none; padding: 0 0.25rem;
+    color: var(--brand-light); font-size: 0.6875rem; cursor: pointer;
+    text-decoration: underline;
+  }
+  .file-retry:disabled { color: var(--text-4); cursor: not-allowed; text-decoration: none; }
   .prores-prepare-btn:hover:not(:disabled) {
     background: var(--surface-hover);
     border-color: var(--brand-light);
@@ -1857,6 +1865,11 @@ let CUSTOM_DATE_END = "";
 let CUSTOM_DATE_ERROR = "";
 const PRORES_PREPARES = new Set();
 const PRORES_PREPARE_ERRORS = new Map();
+// Inicios de descarga por archivo ("<delivery>:<tipo>"). Evita que un doble
+// click o clicks repetidos abran varias descargas del mismo ProRes de 4–9 GB:
+// "starting" mientras se pide el enlace, "started" unos segundos después de
+// entregarlo al navegador. Después queda "Reintentar" para pedir otro enlace.
+const DOWNLOAD_STARTS = new Map();
 
 // Estado de una versión para el filtro. Prioridad: cambios pendientes > aprobado > pendiente.
 // (una versión aprobada con pedido de cambio abierto se muestra bajo "Con cambios").
@@ -2388,12 +2401,23 @@ function renderVersionRow(song, version, versionIdx) {
       </span>`;
     }
     const fileTypeArg = JSON.stringify(f.type).replace(/"/g, '&quot;');
-    const preparing = PRORES_PREPARES.has(`${version.delivery_id}:${f.type}`);
-    return `<button type="button" class="file-btn${preparing ? " disabled" : ""}" onclick="downloadDelivery(${version.delivery_id}, ${fileTypeArg})"${preparing ? " disabled" : ""}>
+    const fileKey = `${version.delivery_id}:${f.type}`;
+    const preparing = PRORES_PREPARES.has(fileKey);
+    const start = DOWNLOAD_STARTS.get(fileKey);
+    const locked = preparing || (start && start.state !== "done");
+    const sizeText = preparing ? "Preparando…" : downloadStartLabel(start) || escapeHtml(f.size);
+    const button = `<button type="button" class="file-btn${locked ? " disabled" : ""}" onclick="downloadDelivery(${version.delivery_id}, ${fileTypeArg})"${locked ? " disabled" : ""}>
       ${dlIconSvg()}
       <span class="file-name">${escapeHtml(fileLabel)}</span>
-      <span class="file-size">${preparing ? "Preparando…" : escapeHtml(f.size)}</span>
+      <span class="file-size">${sizeText}</span>
     </button>`;
+    // Una vez iniciada, la descarga sigue en el navegador. "Reintentar" pide
+    // un enlace nuevo (por ejemplo si Chrome la canceló o venció el anterior).
+    if (!start) return button;
+    return `<div class="file-cell">${button}
+      <button type="button" class="file-retry" onclick="retryDownload(${version.delivery_id}, ${fileTypeArg})"${locked ? " disabled" : ""}
+        title="Pide un enlace nuevo. Usalo si la descarga anterior se canceló o no avanza.">Reintentar descarga</button>
+    </div>`;
   }).join("");
 
   const songLabelEsc = JSON.stringify(song.artist + ' — ' + song.song + (isMulti ? ' · ' + label : '')).replace(/"/g, '&quot;');
@@ -2671,16 +2695,66 @@ function startFileDownload(url) {
   a.remove();
 }
 
+// Segundos que el botón queda en "Descarga iniciada" antes de volver a
+// habilitarse. Chrome tarda en mostrar la descarga de un archivo grande y es
+// ahí donde se repetían los clicks.
+const DOWNLOAD_STARTED_LOCK_MS = 8000;
+
+function downloadStartLabel(start) {
+  if (!start) return "";
+  if (start.state === "starting") return "Preparando descarga…";
+  if (start.state === "started") return "Descarga iniciada";
+  return "";
+}
+
+// Entrega el enlace al navegador una sola vez por inicio y bloquea el botón
+// unos segundos para que un doble click no abra otra descarga del mismo archivo.
+function handOffDownload(downloadKey, url) {
+  startFileDownload(url);
+  DOWNLOAD_STARTS.set(downloadKey, { state: "started", at: Date.now() });
+  renderMain();
+  setTimeout(() => {
+    const current = DOWNLOAD_STARTS.get(downloadKey);
+    if (current && current.state === "started") {
+      DOWNLOAD_STARTS.set(downloadKey, { state: "done", at: current.at });
+      renderMain();
+    }
+  }, DOWNLOAD_STARTED_LOCK_MS);
+}
+
+// Reintento explícito: pide un enlace nuevo aunque ya se haya iniciado antes.
+async function retryDownload(deliveryId, fileType) {
+  const downloadKey = `${deliveryId}:${fileType}`;
+  const current = DOWNLOAD_STARTS.get(downloadKey);
+  if (current && current.state !== "done") return;
+  DOWNLOAD_STARTS.delete(downloadKey);
+  await downloadDelivery(deliveryId, fileType);
+}
+
 async function downloadDelivery(deliveryId, fileType) {
+  const downloadKey = `${deliveryId}:${fileType}`;
+  const current = DOWNLOAD_STARTS.get(downloadKey);
+  // Clicks repetidos mientras se pide el enlace o recién iniciada la descarga
+  // se ignoran: no generan otro enlace ni otra descarga.
+  if (current && current.state !== "done") return;
+  if (PRORES_PREPARES.has(downloadKey)) return;
+  DOWNLOAD_STARTS.set(downloadKey, { state: "starting", at: Date.now() });
+  renderMain();
+  let handedOff = false;
   try {
     const resp = await apiFetch(`/api/deliveries/${deliveryId}/download/${encodeURIComponent(fileType)}`, { method: "POST" });
     if (resp.status === 401) { clearAuth(); location.reload(); return; }
     const body = await resp.json().catch(() => ({}));
     if (body.status === "ready" && body.url) {
-      startFileDownload(body.url);
+      handOffDownload(downloadKey, body.url);
+      handedOff = true;
       return;
     }
     if (body.status === "prores_missing" && body.can_prepare && (fileType === "umg_master" || fileType === "umg_short")) {
+      // La preparación tiene su propio candado (PRORES_PREPARES) y hace el
+      // traspaso al navegador cuando termina.
+      DOWNLOAD_STARTS.delete(downloadKey);
+      handedOff = true;
       await prepareProRes(deliveryId, fileType);
       return;
     }
@@ -2692,6 +2766,13 @@ async function downloadDelivery(deliveryId, fileType) {
     }
   } catch (e) {
     alert("No se pudo iniciar la descarga: " + (e && e.message ? e.message : "error de red"));
+  } finally {
+    if (!handedOff && DOWNLOAD_STARTS.get(downloadKey)?.state === "starting") {
+      // Falló antes de entregar el enlace: el botón vuelve a quedar disponible
+      // y se puede reintentar sin esperar.
+      DOWNLOAD_STARTS.delete(downloadKey);
+      renderMain();
+    }
   }
 }
 
@@ -2750,7 +2831,7 @@ async function prepareProRes(deliveryId, fileType) {
         if (downloadResp.status === 401) { clearAuth(); location.reload(); return; }
         const downloadBody = await downloadResp.json().catch(() => ({}));
         if (downloadResp.ok && downloadBody.status === "ready" && downloadBody.url) {
-          startFileDownload(downloadBody.url);
+          handOffDownload(prepareKey, downloadBody.url);
           PRORES_PREPARE_ERRORS.delete(prepareKey);
           await reloadItems();
           return;
