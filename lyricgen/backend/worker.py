@@ -745,6 +745,12 @@ def _recycle_or_exit(worker, did_work: bool, max_jobs) -> None:
 
 
 def main():
+    # database.py ata DeliveriesSessionLocal al importar. Si este proceso
+    # importa database antes de leer .env, campaign_bulk cae a la base local
+    # y el portal (que lee otra) no ve la publicación. Cargar .env primero.
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+
     redis_url = os.environ.get("REDIS_URL", "").strip()
     if not redis_url:
         logger.critical("[WORKER] REDIS_URL is required; aborting")

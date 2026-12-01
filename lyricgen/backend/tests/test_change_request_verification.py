@@ -5,6 +5,8 @@ como segunda ronda (letras inventadas, mismas formas)."""
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 import change_request_verification as v
 
 
@@ -246,3 +248,22 @@ def test_global_replacement_requires_every_occurrence():
     full = [seg(10.0, 13.0, "Quiero soñar contigo"), seg(30.0, 33.0, "Quiero soñar contigo")]
     assert statuses(v.verify(comment, full, before_segments=before)) == [("text", "ok")]
     assert statuses(v.verify(untimed, full, before_segments=before)) == [("text", "ok")]
+
+
+@pytest.mark.parametrize("comment", [
+    'No me figura el cartel verde de "Aprobar", me figura uno que dice "Corrección sin publicar"',
+    'Figura como "atendido" pero no veo cambios',
+    'Figura como "Atendido" pero no veo los cambios',
+])
+def test_portal_status_words_are_not_lyric_corrections(comment):
+    """Quejas de UMG sobre el estado del portal. No son una letra a verificar."""
+    result = v.verify(comment, [seg(0.0, 3.0, "Otra letra cualquiera")])
+    assert statuses(result) == [("manual", "manual")]
+    assert result["points"][0]["reason"] == "portal_status_complaint"
+    assert result["blocking"] is False
+
+
+def test_an_explicit_lyric_replacement_is_not_swallowed_as_portal_status():
+    result = v.verify('cambiar "Aprobar" por "Vivir"', [seg(0.0, 3.0, "Vivir")])
+    assert statuses(result) == [("text", "ok")]
+    assert result["points"][0]["expected"] == "Vivir"

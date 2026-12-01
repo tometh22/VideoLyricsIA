@@ -253,6 +253,10 @@ def test_human_can_resolve_one_reviewed_publication_despite_automatic_evidence(
     if problem == 'prores':
         job.s3_keys = {'video': 'working-video', 'short': 'working-short'}
         job.previous_versions = [{'archived_at': datetime.now(timezone.utc).isoformat()}]
+        # previous_versions moves the render fingerprint. The case under test
+        # is a missing master, not an unpublished correction: the published
+        # cut is this render.
+        delivery.published_render_fingerprint = render_fingerprint(job)
     if problem == 'text':
         monkeypatch.setenv('CHANGE_REQUEST_PUBLISH_GUARD_ENABLED', '1')
         request.comment = '0:00 Texto distinto al pedido publicado'
@@ -309,7 +313,11 @@ def test_human_publication_receipt_rejects_changed_request_or_cut(
     response = client.post(f'/admin/change-requests/{request.id}/confirm-publication',
                            headers=auth(admin_token), json=body)
     assert response.status_code == 409, response.text
-    assert response.json()['detail']['code'] == 'published_review_changed'
+    code = response.json()['detail']['code']
+    if changed in ('fingerprint', 'render'):
+        assert code == 'publication_render_mismatch'
+    else:
+        assert code == 'published_review_changed'
     db.expire_all()
     assert request.resolved_at is None
 

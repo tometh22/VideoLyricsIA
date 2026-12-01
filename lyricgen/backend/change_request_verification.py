@@ -221,6 +221,13 @@ _CURRENT_BEFORE = re.compile(
     re.I)
 _CURRENT_AFTER = re.compile(r"^\s*(?:no\s+(?:lleva|va|es)|sobra|est[aá]\s+de\s+m[aá]s)\b", re.I)
 _REMOVE_AFTER = re.compile(r"^\W{0,4}(?:" + _REMOVE_VERB + r")" + _ARTICLES + r"\s+[\"“«]?(?P<word>[^\W\d_]+)", re.I)
+# Quejas sobre el portal ("Atendido", "Aprobar", "Corrección sin publicar").
+# No son una letra que tenga que aparecer en el video.
+_PORTAL_STATUS = re.compile(
+    r"correcci[oó]n\s+sin\s+publicar|cartel\s+verde|no\s+me\s+figura"
+    r"|no\s+veo\s+(?:los\s+)?cambios|figura\s+como\s+[\"“«]?\s*atendid",
+    re.I,
+)
 _PAIR = re.compile(
     r"(?:cambiar|reemplazar)\s+(?:(?:la\s+)?palabra\s+)?(?P<a>\"[^\"]+\"|“[^”]+”|'[^']+')\s+por\s+(?P<b>\"[^\"]+\"|“[^”]+”|'[^']+')"
     r"|donde\s+dice\s+(?P<c>\"[^\"]+\"|“[^”]+”|'[^']+')\s*,?\s*(?:debe|deber[ií]a)\s+(?:decir|ser)\s+(?P<d>\"[^\"]+\"|“[^”]+”|'[^']+')",
@@ -463,6 +470,10 @@ def extract_points(comment: str) -> list[dict]:
                 points.append(_point(index, "timing", chunk, [at], direction=direction, expected=locator or None,
                                      **({"requested_end": requested_end} if requested_end is not None else {}),
                                      **({"requested_start": requested_start} if requested_start is not None else {})))
+            continue
+
+        if _PORTAL_STATUS.search(body) and not _PAIR.search(body):
+            points.append(_point(index, "manual", chunk, times, reason="portal_status_complaint"))
             continue
 
         pair = _PAIR.search(body)

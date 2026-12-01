@@ -1169,202 +1169,219 @@ def process_delivery_batch(operation_id: str) -> dict[str, int]:
         delivery_label = "Art Track" if campaign and campaign.kind == "art_track" else "Campaña"
         op.status = "sending"; db.commit()
         items = db.query(DeliveryBatchItem).filter(DeliveryBatchItem.delivery_batch_id == op.id, DeliveryBatchItem.status.in_(("pending", "failed"))).order_by(DeliveryBatchItem.created_at.asc(), DeliveryBatchItem.id.asc()).with_for_update(skip_locked=True).all()
-        from database import DeliveriesSessionLocal, deliveries_added_by
-        ddb = DeliveriesSessionLocal()
+        import database
+        from database import open_campaign_deliveries, deliveries_added_by, PortalDeliveriesUnconfigured
         try:
+            ddb = open_campaign_deliveries()
+        except PortalDeliveriesUnconfigured as exc:
+            # Sin la DB del portal, insertar acá crea una fila que UMG no ve
+            # (revision 1, previous_publication null) y el lookup posterior
+            # tampoco encuentra la entrega real. Falla cada tema y no escribe.
+            logger.error("[DELIVERY] batch %s refused: %s", operation_id, exc)
             for item in items:
-                # Persist what the previous song left pending (a failure mark set
-                # on a `continue` path) before this song can roll anything back.
-                db.commit(); ddb.commit()
-                row = item
-                current_row_id = item.id
-                try:
-                    current_row_id = row.id
-                    job = db.query(Job).filter(Job.job_id == row.job_id, Job.tenant_id == op.tenant_id).with_for_update().one_or_none()
-                    if not job or job.status != "done" or not job.approved_at or _fingerprint(job) != row.approved_render_fingerprint:
-                        row.status = "failed"; row.error_code = "stale_approval"; row.error_detail = "Approval or render version changed."; row.attempts = int(row.attempts or 0) + 1; failed += 1; continue
-                    guard_failure = _publish_guard_failure(db, ddb, row, job)
-                    if guard_failure:
-                        row.status = "failed"; row.error_code = "change_request_newer_than_version"; row.error_detail = guard_failure; row.attempts = int(row.attempts or 0) + 1; failed += 1; continue
-                    # A video rendered with a name UMG asked to write otherwise
-                    # (catalog or an applied correction) stays out of the portal.
-                    from umg_metadata import publication_problem
-                    metadata_problem = publication_problem(db, job)
-                    if metadata_problem:
-                        row.status = "failed"; row.error_code = "metadata_not_canonical"; row.error_detail = metadata_problem["message"][:500]; row.attempts = int(row.attempts or 0) + 1; failed += 1; continue
-                    if storage.is_enabled():
-                        # The MP4/short/thumbnail are produced by the render.
-                        missing = [ft for ft in ("video", "short", "thumbnail") if not (job.s3_keys or {}).get(ft) or not storage.object_exists((job.s3_keys or {}).get(ft))]
-                        if missing:
-                            row.status = "failed"; row.error_code = "deliverables_not_ready"; row.error_detail = ", ".join(missing); row.attempts = int(row.attempts or 0) + 1; failed += 1; continue
-                    # Campaign ProRes is on demand. Publish ready MP4 assets now
-                    # and let the portal prepare a missing master after a click.
-                    delivery_file_types = list(DELIVERY_FILE_TYPES)
-                    prores_absent = [
-                        ft for ft in ("umg_master", "umg_short")
-                        if not storage.is_enabled()
-                        or not (job.s3_keys or {}).get(ft)
-                        or not storage.object_exists((job.s3_keys or {}).get(ft))
-                    ]
-                    if prores_absent:
-                        delivery_file_types = [ft for ft in delivery_file_types if ft not in prores_absent]
-                    # Never write an AR/CL operation through the legacy
-                    # single-portal schema. Without the portal_id migration,
-                    # doing so would make a Chile delivery visible in Argentina
-                    # (or vice versa). The durable item stays failed and can be
-                    # retried after the shared Delivery contract is integrated.
-                    if not hasattr(Delivery, "portal_id"):
-                        row.status = "failed"; row.error_code = "portal_contract_unavailable"; row.error_detail = "Delivery.portal_id is required for art-track portal isolation."; row.attempts = int(row.attempts or 0) + 1; failed += 1; continue
-                    from delivery_replacement import target, identity, archive_duplicate
+                item.status = "failed"
+                item.error_code = "portal_deliveries_database_unconfigured"
+                item.error_detail = str(exc)[:500]
+                item.attempts = int(item.attempts or 0) + 1
+                failed += 1
+            db.commit()
+            ddb = None
+        if ddb is not None:
+            try:
+                for item in items:
+                    # Persist what the previous song left pending (a failure mark set
+                    # on a `continue` path) before this song can roll anything back.
+                    db.commit(); ddb.commit()
+                    row = item
+                    current_row_id = item.id
                     try:
-                        active, duplicate = target(db, ddb, job, op.destination_portal)
-                    except HTTPException as exc:
-                        # Ambiguous same-song replacement: one song must not abort
-                        # the whole operation. It needs a human decision, not a retry.
-                        row.status = "failed"; row.error_code = "ambiguous_replacement"
-                        row.error_detail = str(exc.detail)[:500]
-                        row.attempts = int(row.attempts or 0) + 1; failed += 1
-                        db.commit()
-                        continue
-                    replaced_job_id = active.job_id if active and active.job_id != job.job_id else None
-                    previous_publication = {'job_id': active.job_id, 'revision': active.published_revision,
-                                            'file_keys': active.published_file_keys} if replaced_job_id else None
-                    changed = bool(replaced_job_id) or (delivery_freshness.needs_publish(job, active) if active else False)
-                    from delivery_snapshots import copy_snapshot, latest_pointer_enabled
-                    # Art Tracks are exposed from their approved working render.
-                    # A campaign publication is a portal record, not an R2 copy;
-                    # ProRes stays absent until the client asks to prepare it.
-                    pointer_publication = bool(campaign and campaign.kind == "art_track") or latest_pointer_enabled()
-                    pinned = (active.published_file_keys if active and not changed and active.file_types == delivery_file_types else None) if not pointer_publication else None
-                    try:
-                        if not pinned:
-                            expected = (identity(active), identity(duplicate))
-                            expected_job = (_fingerprint(job), job.segments_revision, job.approved_at)
-                            tenant, jid, item_id, portal = job.tenant_id, job.job_id, row.id, op.destination_portal
-                            # Persist prior item results before releasing both
-                            # transactions. Multi-GB copies exceed DB idle limits.
-                            ddb.commit()
+                        current_row_id = row.id
+                        job = db.query(Job).filter(Job.job_id == row.job_id, Job.tenant_id == op.tenant_id).with_for_update().one_or_none()
+                        if not job or job.status != "done" or not job.approved_at or _fingerprint(job) != row.approved_render_fingerprint:
+                            row.status = "failed"; row.error_code = "stale_approval"; row.error_detail = "Approval or render version changed."; row.attempts = int(row.attempts or 0) + 1; failed += 1; continue
+                        guard_failure = _publish_guard_failure(db, ddb, row, job)
+                        if guard_failure:
+                            row.status = "failed"; row.error_code = "change_request_newer_than_version"; row.error_detail = guard_failure; row.attempts = int(row.attempts or 0) + 1; failed += 1; continue
+                        # A video rendered with a name UMG asked to write otherwise
+                        # (catalog or an applied correction) stays out of the portal.
+                        from umg_metadata import publication_problem
+                        metadata_problem = publication_problem(db, job)
+                        if metadata_problem:
+                            row.status = "failed"; row.error_code = "metadata_not_canonical"; row.error_detail = metadata_problem["message"][:500]; row.attempts = int(row.attempts or 0) + 1; failed += 1; continue
+                        if storage.is_enabled():
+                            # The MP4/short/thumbnail are produced by the render.
+                            missing = [ft for ft in ("video", "short", "thumbnail") if not (job.s3_keys or {}).get(ft) or not storage.object_exists((job.s3_keys or {}).get(ft))]
+                            if missing:
+                                row.status = "failed"; row.error_code = "deliverables_not_ready"; row.error_detail = ", ".join(missing); row.attempts = int(row.attempts or 0) + 1; failed += 1; continue
+                        # Campaign ProRes is on demand. Publish ready MP4 assets now
+                        # and let the portal prepare a missing master after a click.
+                        delivery_file_types = list(DELIVERY_FILE_TYPES)
+                        prores_absent = [
+                            ft for ft in ("umg_master", "umg_short")
+                            if not storage.is_enabled()
+                            or not (job.s3_keys or {}).get(ft)
+                            or not storage.object_exists((job.s3_keys or {}).get(ft))
+                        ]
+                        if prores_absent:
+                            delivery_file_types = [ft for ft in delivery_file_types if ft not in prores_absent]
+                        # Never write an AR/CL operation through the legacy
+                        # single-portal schema. Without the portal_id migration,
+                        # doing so would make a Chile delivery visible in Argentina
+                        # (or vice versa). The durable item stays failed and can be
+                        # retried after the shared Delivery contract is integrated.
+                        if not hasattr(Delivery, "portal_id"):
+                            row.status = "failed"; row.error_code = "portal_contract_unavailable"; row.error_detail = "Delivery.portal_id is required for art-track portal isolation."; row.attempts = int(row.attempts or 0) + 1; failed += 1; continue
+                        from delivery_replacement import target, identity, archive_duplicate
+                        try:
+                            active, duplicate = target(db, ddb, job, op.destination_portal)
+                        except HTTPException as exc:
+                            # Ambiguous same-song replacement: one song must not abort
+                            # the whole operation. It needs a human decision, not a retry.
+                            row.status = "failed"; row.error_code = "ambiguous_replacement"
+                            row.error_detail = str(exc.detail)[:500]
+                            row.attempts = int(row.attempts or 0) + 1; failed += 1
                             db.commit()
-                            pinned = None if pointer_publication else copy_snapshot(tenant, jid, delivery_file_types)
-                            row = db.query(DeliveryBatchItem).filter_by(id=item_id).populate_existing().with_for_update().one()
-                            if row.status == 'sent':
-                                continue
-                            job = db.query(Job).filter_by(job_id=jid).populate_existing().with_for_update().one()
-                            active, duplicate = target(db, ddb, job, portal)
-                            for delivery in sorted([d for d in (active, duplicate) if d is not None], key=lambda d: d.id):
-                                ddb.refresh(delivery, with_for_update=True)
-                            if (job.status != 'done' or expected_job != (_fingerprint(job), job.segments_revision, job.approved_at)
-                                    or expected != (identity(active), identity(duplicate))):
-                                row.status = 'failed'; row.error_code = 'stale_approval'
-                                row.error_detail = 'El corte o la publicación cambiaron durante el envío. Revisá y reintentá.'
-                                row.attempts = int(row.attempts or 0) + 1; failed += 1
-                                continue
-                    except Exception:
-                        row.status = 'failed'; row.error_code = 'deliverables_not_ready'
-                        row.error_detail = 'No se pudo preparar la publicación; el portal no se modificó.'
-                        row.attempts = int(row.attempts or 0) + 1; failed += 1
-                        continue
-                    is_new_delivery = active is None
-                    # Decide BEFORE touching the delivery: once its fingerprint is
-                    # updated the corrected cut no longer reads as "needs publish".
-                    resolvable, skipped_requests = _evaluate_close_intent(db, ddb, row, job, active, changed)
-                    # Un pedido de texto cuyo texto no está en la letra publicada
-                    # queda abierto (no frena la publicación).
-                    text_kept = _text_gate(db, job, resolvable)
-                    if text_kept:
-                        kept_ids = {entry["id"] for entry in text_kept}
-                        resolvable = [request for request in resolvable if request.id not in kept_ids]
-                        skipped_requests = skipped_requests + text_kept
-                    if active is None:
-                        # Las columnas de frescura se escriben también acá. Sin
-                        # esto, TODA fila publicada por campaña nacía sin
-                        # fingerprint, así que la detección de deriva quedaba
-                        # muerta justo en las filas que lista la campaña — y la
-                        # primera corrección de cada una pasaba en silencio.
-                        from delivery_products import product_category
-                        category = product_category(campaign.kind, (campaign.default_render_params or {}).get("product_channel"))
-                        delivery_kwargs = dict(job_id=job.job_id, label=delivery_label, file_types=delivery_file_types, artist_snapshot=job.artist, song_title_snapshot=job.song_title or "", tenant_snapshot=job.tenant_id, added_by_user_id=deliveries_added_by(op.created_by), added_at=_now(), frame_size_snapshot=(job.umg_spec or {}).get("frame_size"), published_render_fingerprint=delivery_freshness.render_fingerprint(job), content_updated_at=_now(), product_category=category)
-                        if hasattr(Delivery, "portal_id"):
-                            delivery_kwargs["portal_id"] = op.destination_portal
-                        active = Delivery(**delivery_kwargs)
-                        ddb.add(active); ddb.flush()
-                    else:
-                        from delivery_products import product_category
-                        active.product_category = product_category(campaign.kind, (campaign.default_render_params or {}).get("product_channel"))
-                        active.job_id = job.job_id
-                        active.label = delivery_label
-                        active.file_types = delivery_file_types
-                        # Re-publicar por campaña: mismo criterio que el alta y que
-                        # el endpoint individual. Y limpiar la ventana de "en
-                        # vuelo": si no, una fila marcada al pedir el re-render se
-                        # queda diciéndole "actualizando" al cliente para siempre.
-                        # OJO con el nombre: `_fingerprint` ya es una función de
-                        # este módulo (la del snapshot de aprobación) y una local
-                        # con ese nombre la sombrea en TODO el scope, rompiendo su
-                        # uso de más arriba con UnboundLocalError.
-                        _render_fp = delivery_freshness.render_fingerprint(job)
-                        active.published_render_fingerprint = _render_fp
-                        active.stale_since = None
-                        active.stale_reason = None
-                        active.artist_snapshot = job.artist
-                        active.song_title_snapshot = job.song_title or ""
-                        active.tenant_snapshot = job.tenant_id
-                        active.frame_size_snapshot = (job.umg_spec or {}).get("frame_size")
-                        active.added_by_user_id = deliveries_added_by(op.created_by)
-                        active.added_at = _now()
-                    row.delivery_id = active.id; row.status = "sent"; row.receipt = {"delivery_id": active.id, "portal": op.destination_portal, "replaced_job_id": replaced_job_id, "previous_publication": previous_publication, **({"change_requests": {"resolved": [r.id for r in resolvable], "skipped": skipped_requests}} if (row.change_request_intent or {}).get("request_ids") else {})}; row.attempts = int(row.attempts or 0) + 1; sent += 1
-                    archive_duplicate(duplicate, _now())
-                    active.published_file_keys = pinned
-                    active.published_render_fingerprint = delivery_freshness.render_fingerprint(job)
-                    active.stale_since = None; active.stale_reason = None
-                    if changed:
-                        active.published_revision = (active.published_revision or 1) + 1
-                        active.approved_at = None; active.approved_by_label = None
-                    if changed or active.content_updated_at is None:
-                        active.content_updated_at = _now()
-                    # A campaign send attests the selected cut, not every client
-                    # request predating it. Only the requests the operator ticked in
-                    # the send (and that still pass the same rule the worker just
-                    # re-checked) are closed; everything else stays open.
-                    _now_closed = _now()
-                    for closed in resolvable:
-                        closed.resolved_at = _now_closed; closed.updated_at = _now_closed
-                        closed.resolved_by_user_id = deliveries_added_by(op.created_by)
-                        closed.resolved_by_revision = active.published_revision
-                        closed.resolution_source = "publication"
-                        closed.resolution_note = (row.change_request_intent or {}).get("note") or f"Resuelto al publicar la versión {active.published_revision}."
-                    row.error_code = None; row.error_detail = None
-                    db.add(AuditLog(user_id=op.created_by, action="delivery.create" if is_new_delivery else "delivery.update", detail={
-                        "job_id": job.job_id, "label": delivery_label, "portal_id": op.destination_portal,
-                        "artist": job.artist, "song": job.song_title, "revision": active.published_revision,
-                        "content_changed": changed, "source": "campaign_bulk", "delivery_batch_id": op.id,
-                        "replaced_job_id": replaced_job_id, "previous_publication": previous_publication,
-                        "resolved_change_requests": [r.id for r in resolvable],
-                    }))
-                    if text_kept:
-                        import change_request_verification as verification
-                        for kept in text_kept:
-                            db.add(verification.kept_audit(op.created_by, job, kept, "campaign_bulk",
-                                                           delivery_batch_id=op.id, delivery_id=active.id))
-                    ddb.commit()
-                    db.commit()
-                except Exception:
-                    # One song must never stop the ones after it.
-                    logger.exception("[DELIVERY] batch %s: song item %s failed", operation_id, current_row_id)
-                    db.rollback(); ddb.rollback()
-                    stuck = db.query(DeliveryBatchItem).filter_by(id=current_row_id).populate_existing().first()
-                    if stuck is not None and stuck.status != "sent":
-                        stuck.status = "failed"; stuck.error_code = "unexpected_error"
-                        stuck.error_detail = "Error inesperado al publicar; reintentá."
-                        stuck.attempts = int(stuck.attempts or 0) + 1; failed += 1
+                            continue
+                        replaced_job_id = active.job_id if active and active.job_id != job.job_id else None
+                        previous_publication = {'job_id': active.job_id, 'revision': active.published_revision,
+                                                'file_keys': active.published_file_keys} if replaced_job_id else None
+                        changed = bool(replaced_job_id) or (delivery_freshness.needs_publish(job, active) if active else False)
+                        from delivery_snapshots import copy_snapshot, latest_pointer_enabled
+                        # Art Tracks are exposed from their approved working render.
+                        # A campaign publication is a portal record, not an R2 copy;
+                        # ProRes stays absent until the client asks to prepare it.
+                        pointer_publication = bool(campaign and campaign.kind == "art_track") or latest_pointer_enabled()
+                        pinned = (active.published_file_keys if active and not changed and active.file_types == delivery_file_types else None) if not pointer_publication else None
+                        try:
+                            if not pinned:
+                                expected = (identity(active), identity(duplicate))
+                                expected_job = (_fingerprint(job), job.segments_revision, job.approved_at)
+                                tenant, jid, item_id, portal = job.tenant_id, job.job_id, row.id, op.destination_portal
+                                # Persist prior item results before releasing both
+                                # transactions. Multi-GB copies exceed DB idle limits.
+                                ddb.commit()
+                                db.commit()
+                                pinned = None if pointer_publication else copy_snapshot(tenant, jid, delivery_file_types)
+                                row = db.query(DeliveryBatchItem).filter_by(id=item_id).populate_existing().with_for_update().one()
+                                if row.status == 'sent':
+                                    continue
+                                job = db.query(Job).filter_by(job_id=jid).populate_existing().with_for_update().one()
+                                active, duplicate = target(db, ddb, job, portal)
+                                for delivery in sorted([d for d in (active, duplicate) if d is not None], key=lambda d: d.id):
+                                    ddb.refresh(delivery, with_for_update=True)
+                                if (job.status != 'done' or expected_job != (_fingerprint(job), job.segments_revision, job.approved_at)
+                                        or expected != (identity(active), identity(duplicate))):
+                                    row.status = 'failed'; row.error_code = 'stale_approval'
+                                    row.error_detail = 'El corte o la publicación cambiaron durante el envío. Revisá y reintentá.'
+                                    row.attempts = int(row.attempts or 0) + 1; failed += 1
+                                    continue
+                        except Exception:
+                            row.status = 'failed'; row.error_code = 'deliverables_not_ready'
+                            row.error_detail = 'No se pudo preparar la publicación; el portal no se modificó.'
+                            row.attempts = int(row.attempts or 0) + 1; failed += 1
+                            continue
+                        is_new_delivery = active is None
+                        # Decide BEFORE touching the delivery: once its fingerprint is
+                        # updated the corrected cut no longer reads as "needs publish".
+                        resolvable, skipped_requests = _evaluate_close_intent(db, ddb, row, job, active, changed)
+                        # Un pedido de texto cuyo texto no está en la letra publicada
+                        # queda abierto (no frena la publicación).
+                        text_kept = _text_gate(db, job, resolvable)
+                        if text_kept:
+                            kept_ids = {entry["id"] for entry in text_kept}
+                            resolvable = [request for request in resolvable if request.id not in kept_ids]
+                            skipped_requests = skipped_requests + text_kept
+                        if active is None:
+                            # Las columnas de frescura se escriben también acá. Sin
+                            # esto, TODA fila publicada por campaña nacía sin
+                            # fingerprint, así que la detección de deriva quedaba
+                            # muerta justo en las filas que lista la campaña — y la
+                            # primera corrección de cada una pasaba en silencio.
+                            from delivery_products import product_category
+                            category = product_category(campaign.kind, (campaign.default_render_params or {}).get("product_channel"))
+                            delivery_kwargs = dict(job_id=job.job_id, label=delivery_label, file_types=delivery_file_types, artist_snapshot=job.artist, song_title_snapshot=job.song_title or "", tenant_snapshot=job.tenant_id, added_by_user_id=deliveries_added_by(op.created_by), added_at=_now(), frame_size_snapshot=(job.umg_spec or {}).get("frame_size"), published_render_fingerprint=delivery_freshness.render_fingerprint(job), content_updated_at=_now(), product_category=category)
+                            if hasattr(Delivery, "portal_id"):
+                                delivery_kwargs["portal_id"] = op.destination_portal
+                            active = Delivery(**delivery_kwargs)
+                            ddb.add(active); ddb.flush()
+                        else:
+                            from delivery_products import product_category
+                            active.product_category = product_category(campaign.kind, (campaign.default_render_params or {}).get("product_channel"))
+                            active.job_id = job.job_id
+                            active.label = delivery_label
+                            active.file_types = delivery_file_types
+                            # Re-publicar por campaña: mismo criterio que el alta y que
+                            # el endpoint individual. Y limpiar la ventana de "en
+                            # vuelo": si no, una fila marcada al pedir el re-render se
+                            # queda diciéndole "actualizando" al cliente para siempre.
+                            # OJO con el nombre: `_fingerprint` ya es una función de
+                            # este módulo (la del snapshot de aprobación) y una local
+                            # con ese nombre la sombrea en TODO el scope, rompiendo su
+                            # uso de más arriba con UnboundLocalError.
+                            _render_fp = delivery_freshness.render_fingerprint(job)
+                            active.published_render_fingerprint = _render_fp
+                            active.stale_since = None
+                            active.stale_reason = None
+                            active.artist_snapshot = job.artist
+                            active.song_title_snapshot = job.song_title or ""
+                            active.tenant_snapshot = job.tenant_id
+                            active.frame_size_snapshot = (job.umg_spec or {}).get("frame_size")
+                            active.added_by_user_id = deliveries_added_by(op.created_by)
+                            active.added_at = _now()
+                        row.delivery_id = active.id; row.status = "sent"; row.receipt = {"delivery_id": active.id, "portal": op.destination_portal, "replaced_job_id": replaced_job_id, "previous_publication": previous_publication, **({"change_requests": {"resolved": [r.id for r in resolvable], "skipped": skipped_requests}} if (row.change_request_intent or {}).get("request_ids") else {})}; row.attempts = int(row.attempts or 0) + 1; sent += 1
+                        archive_duplicate(duplicate, _now())
+                        active.published_file_keys = pinned
+                        active.published_render_fingerprint = delivery_freshness.render_fingerprint(job)
+                        active.stale_since = None; active.stale_reason = None
+                        if changed:
+                            active.published_revision = (active.published_revision or 1) + 1
+                            active.approved_at = None; active.approved_by_label = None
+                        if changed or active.content_updated_at is None:
+                            active.content_updated_at = _now()
+                        # A campaign send attests the selected cut, not every client
+                        # request predating it. Only the requests the operator ticked in
+                        # the send (and that still pass the same rule the worker just
+                        # re-checked) are closed; everything else stays open.
+                        _now_closed = _now()
+                        for closed in resolvable:
+                            closed.resolved_at = _now_closed; closed.updated_at = _now_closed
+                            closed.resolved_by_user_id = deliveries_added_by(op.created_by)
+                            closed.resolved_by_revision = active.published_revision
+                            closed.resolution_source = "publication"
+                            closed.resolution_note = (row.change_request_intent or {}).get("note") or f"Resuelto al publicar la versión {active.published_revision}."
+                        row.error_code = None; row.error_detail = None
+                        db.add(AuditLog(user_id=op.created_by, action="delivery.create" if is_new_delivery else "delivery.update", detail={
+                            "job_id": job.job_id, "delivery_id": active.id, "label": delivery_label, "portal_id": op.destination_portal,
+                            "artist": job.artist, "song": job.song_title, "revision": active.published_revision,
+                            "content_changed": changed, "source": "campaign_bulk", "delivery_batch_id": op.id,
+                            "deliveries_database": "portal" if database.DELIVERIES_DATABASE_URL else "local",
+                            "replaced_job_id": replaced_job_id, "previous_publication": previous_publication,
+                            "resolved_change_requests": [r.id for r in resolvable],
+                        }))
+                        if text_kept:
+                            import change_request_verification as verification
+                            for kept in text_kept:
+                                db.add(verification.kept_audit(op.created_by, job, kept, "campaign_bulk",
+                                                               delivery_batch_id=op.id, delivery_id=active.id))
+                        ddb.commit()
                         db.commit()
-            ddb.commit()
-        except Exception:
-            # One unexpected error (DB blip, storage hiccup) must not leave the
-            # whole operation "sending" forever with the browser polling it.
-            logger.exception("[DELIVERY] batch %s aborted outside a song (last item %s)", operation_id, current_row_id)
-            db.rollback(); ddb.rollback()
-        finally: ddb.close()
+                    except Exception:
+                        # One song must never stop the ones after it.
+                        logger.exception("[DELIVERY] batch %s: song item %s failed", operation_id, current_row_id)
+                        db.rollback(); ddb.rollback()
+                        stuck = db.query(DeliveryBatchItem).filter_by(id=current_row_id).populate_existing().first()
+                        if stuck is not None and stuck.status != "sent":
+                            stuck.status = "failed"; stuck.error_code = "unexpected_error"
+                            stuck.error_detail = "Error inesperado al publicar; reintentá."
+                            stuck.attempts = int(stuck.attempts or 0) + 1; failed += 1
+                            db.commit()
+                ddb.commit()
+            except Exception:
+                # One unexpected error (DB blip, storage hiccup) must not leave the
+                # whole operation "sending" forever with the browser polling it.
+                logger.exception("[DELIVERY] batch %s aborted outside a song (last item %s)", operation_id, current_row_id)
+                db.rollback(); ddb.rollback()
+            finally: ddb.close()
         db.flush()
         op.sent_count = db.query(func.count(DeliveryBatchItem.id)).filter(DeliveryBatchItem.delivery_batch_id == op.id, DeliveryBatchItem.status == 'sent').scalar() or 0
         op.failed_count = db.query(func.count(DeliveryBatchItem.id)).filter(DeliveryBatchItem.delivery_batch_id == op.id, DeliveryBatchItem.status == 'failed').scalar() or 0

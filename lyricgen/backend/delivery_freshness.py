@@ -300,6 +300,123 @@ def clear_size_cache(r2_keys: Iterable[str]) -> int:
         return 0
 
 
+LATEST_RENDER_FINGERPRINT_KEY = "_latest_render_fingerprint"
+
+
+def recorded_render_fingerprint(delivery) -> str | None:
+    """Fingerprint the renderer wrote on the portal row, if any.
+
+    The portal process often cannot see the job (UMG jobs live in the other
+    environment). The row itself then has to say which render is current.
+    """
+    sizes = getattr(delivery, "file_sizes", None) or {}
+    if not isinstance(sizes, dict):
+        return None
+    value = sizes.get(LATEST_RENDER_FINGERPRINT_KEY)
+    return value if isinstance(value, str) and value else None
+
+
+def client_correction_unpublished(job, delivery) -> bool:
+    """The client is being served a pinned snapshot of an older cut.
+
+    Pointer mode (published_file_keys is None) already serves the working
+    file, so a fingerprint difference there is not "unpublished". A pinned
+    snapshot keeps serving the old bytes until someone publishes again.
+    stale_since / stale_reason are not required: a render can finish and
+    leave those flags empty while the published fingerprint still names
+    the previous cut.
+    """
+    if delivery is None or getattr(delivery, "published_file_keys", None) is None:
+        return False
+    published = getattr(delivery, "published_render_fingerprint", None)
+    current = render_fingerprint(job) if job is not None else recorded_render_fingerprint(delivery)
+    if published and current and published != current:
+        return True
+    return has_unpublished_changes(delivery)
+
+
+def note_latest_render(job_id: str) -> int:
+    """Record the current render identity on the portal delivery rows.
+
+    Does not publish and does not clear stale flags. Best-effort: a portal
+    database that is down must not fail the render that just finished.
+    """
+    try:
+        from database import Delivery, Job, SessionLocal, scoped_deliveries_db
+
+        with SessionLocal() as db:
+            job = db.query(Job).filter(Job.job_id == job_id).first()
+            if job is None:
+                return 0
+            fingerprint = render_fingerprint(job)
+        with scoped_deliveries_db() as ddb:
+            rows = (
+                ddb.query(Delivery)
+                .filter(Delivery.job_id == job_id)
+                .filter(Delivery.removed_at.is_(None))
+                .all()
+            )
+            noted = 0
+            for row in rows:
+                sizes = dict(row.file_sizes or {})
+                if sizes.get(LATEST_RENDER_FINGERPRINT_KEY) == fingerprint:
+                    continue
+                sizes[LATEST_RENDER_FINGERPRINT_KEY] = fingerprint
+                row.file_sizes = sizes
+                noted += 1
+            if noted:
+                ddb.commit()
+            return noted
+    except Exception as exc:
+        logger.warning("[DELIVERY] could not record render identity for job=%s: %s", job_id, exc)
+        return 0
+
+
+def load_jobs_by_id(job_ids, jobs_db) -> dict:
+    """Jobs for a portal listing. Local first, then the peer environment.
+
+    UMG campaigns are rendered where the operator works; the portal reads
+    the other database. Comparing freshness only against the portal's own
+    jobs misses exactly those rows.
+    """
+    from types import SimpleNamespace
+
+    from database import Job, peer_session
+
+    def identity(job):
+        # Detach from the session: the listing rolls the transaction back
+        # before it signs files, and a peer session is closed immediately.
+        previous = job.previous_versions if isinstance(job.previous_versions, list) else []
+        return SimpleNamespace(
+            job_id=job.job_id,
+            edit_count=job.edit_count,
+            previous_versions=list(previous),
+            completed_at=job.completed_at,
+        )
+
+    found = {}
+    ids = [job_id for job_id in dict.fromkeys(job_ids) if job_id]
+    if not ids:
+        return found
+    if jobs_db is not None:
+        for job in jobs_db.query(Job).filter(Job.job_id.in_(ids)).all():
+            found[job.job_id] = identity(job)
+    missing = [job_id for job_id in ids if job_id not in found]
+    if not missing:
+        return found
+    peer = peer_session()
+    if peer is None:
+        return found
+    try:
+        for job in peer.query(Job).filter(Job.job_id.in_(missing)).all():
+            found[job.job_id] = identity(job)
+    except Exception as exc:
+        logger.warning("[DELIVERY] peer job lookup skipped: %s", exc)
+    finally:
+        peer.close()
+    return found
+
+
 def has_unpublished_changes(delivery) -> bool:
     """Whether the delivery is waiting for an edit or its publication."""
     return (
