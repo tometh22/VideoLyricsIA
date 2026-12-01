@@ -158,3 +158,105 @@ def test_lrclib_other_version_is_rejected_by_attestation(monkeypatch):
     assert out["catalog_reference"]["status"] == "rejected"
     assert out["catalog_reference"]["used"] is False
     assert [s["text"] for s in out["segments"]] == [s["text"] for s in _asr_result()["segments"]]
+
+
+# --- Compuerta validada (01-dic-2026): duración + distancia de palabras al ASR ---
+from reference_attestation import assess_public_lyrics_gate
+
+
+def _segs(text):
+    return [{"start": float(i), "end": float(i) + 1, "text": ln, "words": []}
+            for i, ln in enumerate(text.splitlines())]
+
+
+ASR_TEXT = "\n".join([
+    "hola que tal espero que estes bien",
+    "no dejo de pensar en ti espero que tu tambien",
+    "yo estoy muy bien no niego que un poco triste",
+    "no saco de mi cabeza lo que tu me prometiste",
+])
+
+
+def test_public_gate_allows_close_lyric_with_matching_duration():
+    lyric = ASR_TEXT.replace("estes", "estés").replace("tambien", "también")
+    gate = assess_public_lyrics_gate(lyric, _segs(ASR_TEXT), reference_duration_s=200,
+                                     audio_duration_s=203)
+    assert gate["allowed"], gate
+    assert gate["metrics"]["edit_ratio"] == 0.0
+
+
+def test_public_gate_rejects_other_length_version():
+    gate = assess_public_lyrics_gate(ASR_TEXT, _segs(ASR_TEXT), reference_duration_s=205,
+                                     audio_duration_s=110)
+    assert not gate["allowed"] and gate["reasons"] == ["duration_mismatch"]
+
+
+def test_public_gate_fails_closed_without_duration():
+    gate = assess_public_lyrics_gate(ASR_TEXT, _segs(ASR_TEXT), reference_duration_s=None,
+                                     audio_duration_s=200)
+    assert not gate["allowed"] and "duration_unknown" in gate["reasons"]
+
+
+def test_public_gate_rejects_lyric_far_from_what_the_audio_says():
+    other = "\n".join(["cae la noche y amanece en paris", "en el dia en que todo ocurrio",
+                       "como un sueno infantil", "sin saber por que"])
+    gate = assess_public_lyrics_gate(other, _segs(ASR_TEXT), reference_duration_s=200,
+                                     audio_duration_s=200)
+    assert not gate["allowed"] and gate["reasons"] == ["asr_disagrees"]
+
+
+def test_public_gate_tolerates_a_misheard_phrase():
+    """El ASR oye mal una frase entera; la letra pública coincide en el resto.
+    La compuerta mide la distancia total de palabras (acá 5/35 = 0,14)."""
+    misheard = ASR_TEXT.replace("no saco de mi cabeza lo que", "no sabo dormir cabeza solo")
+    gate = assess_public_lyrics_gate(ASR_TEXT, _segs(misheard), reference_duration_s=200,
+                                     audio_duration_s=200)
+    assert gate["allowed"], gate
+
+
+def test_lrclib_is_rejected_when_duration_does_not_match(monkeypatch):
+    monkeypatch.setenv("CAMPAIGN_LRCLIB_CANDIDATE_ENABLED", "1")
+    monkeypatch.setattr("pipeline._audio_duration", lambda _: 7)
+    monkeypatch.setattr("pipeline._fetch_lrclib",
+                        lambda *a, **k: {"plain": TEXT, "synced": None, "duration": 30})
+    cand = _cand()
+
+    async def never(*args, **kwargs):
+        raise AssertionError("aligner must not run")
+
+    out = asyncio.run(tw._maybe_apply_catalog_reference(
+        _asr_result(), "/tmp/x.wav", "job1", cand, AUDIO_SHA, live=False, aligner=never))
+    ref = out["catalog_reference"]
+    assert ref["status"] == "rejected" and ref["reason"] == "public_gate_duration_mismatch"
+    assert ref["public_lyrics_gate"]["metrics"]["duration_delta_s"] == 23.0
+
+
+def test_lrclib_gate_is_recorded_when_used(monkeypatch, lrclib):
+    monkeypatch.setenv("CAMPAIGN_LRCLIB_CANDIDATE_ENABLED", "1")
+    cand = _cand()
+
+    async def aligner(result, audio_path, job_id, text, *, content_source, enabled):
+        out = dict(result)
+        out["anchor_alignment"] = {"status": "applied", "timing_source": "anchor_ctc"}
+        return out
+
+    out = asyncio.run(tw._maybe_apply_catalog_reference(
+        _asr_result(), "/tmp/x.wav", "job1", cand, AUDIO_SHA, live=False, aligner=aligner))
+    assert out["catalog_reference"]["used"] is True
+    assert out["catalog_reference"]["public_lyrics_gate"]["allowed"] is True
+
+
+def test_lrclib_alignment_decline_keeps_the_audio_transcription(monkeypatch, lrclib):
+    monkeypatch.setenv("CAMPAIGN_LRCLIB_CANDIDATE_ENABLED", "1")
+    cand = _cand()
+
+    async def declines(result, audio_path, job_id, text, *, content_source, enabled):
+        out = dict(result)
+        out["anchor_alignment"] = {"status": "declined", "reason": "structural_mismatch"}
+        out["segments"] = []
+        return out
+
+    out = asyncio.run(tw._maybe_apply_catalog_reference(
+        _asr_result(), "/tmp/x.wav", "job1", cand, AUDIO_SHA, live=False, aligner=declines))
+    assert out["catalog_reference"]["status"] == "alignment_declined"
+    assert [s["text"] for s in out["segments"]] == [s["text"] for s in _asr_result()["segments"]]

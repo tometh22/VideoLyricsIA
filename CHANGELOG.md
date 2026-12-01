@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.226] - 2026-12-01
+
+### Changed
+- Campaign songs without lyrics in the sheet can take their text from LRCLIB under a new gate: the public lyric is used only when its duration is within 5 s of the upload and its words are within 35 % (word edit distance) of what the audio transcription heard; otherwise the audio transcription stays. Validated on 60 unseen approved songs: text errors 12.0 → 10.0 per 100 approved words. Still behind `CAMPAIGN_LRCLIB_CANDIDATE_ENABLED` (off by default); thresholds tunable with `LRCLIB_GATE_MAX_EDIT_RATIO` and `LRCLIB_GATE_MAX_DURATION_DELTA_S`.
+
 ## [1.1.224] - 2026-11-26
 
 ### Changed
