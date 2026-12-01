@@ -219,6 +219,101 @@ def segments_equivalent(left: Any, right: Any) -> bool:
     return True
 
 
+# Line identity and the "revisar" mark are editor metadata. They do not change
+# the pixels of a lyric video. Text, timing, word timings and layout do.
+_NON_RENDER_LYRIC_KEYS = {"_id", "id", "segment_id", "line_id", "review"}
+
+
+def render_relevant_lyric_changed(left: Any, right: Any) -> bool:
+    """True when lyric text, timing, words or layout differ.
+
+    Internal line ids and review flags are ignored. Timing matches the
+    four-decimal persistence of a lyric line: 0.1 ms is a real edit.
+    """
+    if not isinstance(left, list) or not isinstance(right, list) or len(left) != len(right):
+        return True
+
+    def comparable(segment: Any) -> dict:
+        if not isinstance(segment, dict):
+            return {"value": segment}
+        # start/end are compared with a tolerance above this snapshot.
+        return {
+            key: value for key, value in segment.items()
+            if key not in _NON_RENDER_LYRIC_KEYS and key not in ("start", "end")
+        }
+
+    def sort_key(segment: Any) -> tuple[float, float, str]:
+        if not isinstance(segment, dict):
+            return (0.0, 0.0, "")
+        return (
+            float(segment.get("start") or 0),
+            float(segment.get("end") or 0),
+            str(segment.get("text") or ""),
+        )
+
+    ordered_left = sorted(left, key=sort_key)
+    ordered_right = sorted(right, key=sort_key)
+    for left_segment, right_segment in zip(ordered_left, ordered_right):
+        try:
+            left_start = float(left_segment.get("start") or 0)
+            right_start = float(right_segment.get("start") or 0)
+            left_end = float(left_segment.get("end") or 0)
+            right_end = float(right_segment.get("end") or 0)
+        except (AttributeError, TypeError, ValueError):
+            return True
+        # Four decimals is the stored precision. Anything that survives that
+        # rounding moves the line; sub-precision float noise does not.
+        if round(left_start, 4) != round(right_start, 4) or round(left_end, 4) != round(right_end, 4):
+            return True
+        if json.dumps(comparable(left_segment), sort_keys=True, ensure_ascii=False, default=str) != json.dumps(
+            comparable(right_segment), sort_keys=True, ensure_ascii=False, default=str,
+        ):
+            return True
+    return False
+
+
+def rendered_lyric_segments(db: Session, job: Job) -> list | None:
+    """Segments of the cut that is actually on screen, when we recorded one."""
+    params = job.render_params if isinstance(getattr(job, "render_params", None), dict) else {}
+    recorded = params.get("_rendered_segments_revision")
+    if recorded is None:
+        return None
+    try:
+        revision = int(recorded)
+    except (TypeError, ValueError):
+        return None
+    row = (
+        db.query(EditorVersion)
+        .filter(EditorVersion.job_id == job.job_id, EditorVersion.revision == revision)
+        .first()
+    )
+    if row is None or not isinstance(row.segments, list):
+        return None
+    return row.segments
+
+
+def lyric_rerender_needed(
+    stored_segments: Any,
+    incoming_segments: Any,
+    *,
+    rendered_segments: Any = None,
+) -> bool:
+    """Whether a lyrics edit should start a render and leave QC.
+
+    A payload that only clears review marks or rewrites line ids does not,
+    once we know the cut on screen. Text or timing changes do. The rendered
+    revision is that evidence: an autosave that already stored a real lyric
+    change still needs a render. The first render does not record that
+    revision, so without it a metadata delta cannot prove the video already
+    shows the stored text and the render stays.
+    """
+    if render_relevant_lyric_changed(stored_segments, incoming_segments):
+        return True
+    if rendered_segments is None:
+        return True
+    return render_relevant_lyric_changed(rendered_segments, incoming_segments)
+
+
 def get_job_for_tenant(db: Session, job_id: str, tenant_id: str) -> Job | None:
     return (
         db.query(Job)
@@ -297,7 +392,12 @@ def _ensure_version(
     ).first()
     if existing:
         if existing.segments != segments:
-            raise RuntimeError("editor_version_content_mismatch")
+            # Review flags and line ids may land on the live document before
+            # the checkpoint. That is still the same cut; a later autosave or
+            # approval must not turn it into a false conflict.
+            if render_relevant_lyric_changed(existing.segments, segments):
+                raise RuntimeError("editor_version_content_mismatch")
+            existing.segments = segments
         if approved:
             existing.is_approved = True
             if existing.reason != "transcription":
@@ -313,6 +413,23 @@ def _ensure_version(
     db.add(version)
     db.flush()
     return version
+
+
+def _align_checkpoint_metadata(db: Session, document: EditorDocument, segments: list[dict]) -> None:
+    """Write ids and review flags onto the checkpoint of the current revision.
+
+    The row stays the same cut. A version whose text, timing or layout already
+    differs is left alone: that history is not this metadata save.
+    """
+    existing = db.query(EditorVersion).filter(
+        EditorVersion.job_id == document.job_id,
+        EditorVersion.revision == int(document.revision or 0),
+    ).first()
+    if existing is None or existing.segments == segments:
+        return
+    if render_relevant_lyric_changed(existing.segments, segments):
+        return
+    existing.segments = segments
 
 
 def _prune_versions(db: Session, document: EditorDocument) -> None:
@@ -1995,6 +2112,20 @@ def save_document(
             _prune_versions(db, document)
         db.flush()
         return document, version, False
+    if reason in {"draft", "autosave", "manual"} and not render_relevant_lyric_changed(
+        document.current_segments, normalized,
+    ):
+        # Review flags and internal line ids are durable, but they are not a
+        # new cut. Persist them without a revision, an approval reset, or a
+        # quality invalidation. Callers treat applied=False as "do not
+        # re-render and do not move the video back to QC".
+        # Keep the checkpoint at this revision aligned. The next autosave
+        # compares it byte for byte, and approval freezes that same row.
+        document.current_segments = normalized
+        job.segments_json = normalized
+        _align_checkpoint_metadata(db, document, normalized)
+        db.flush()
+        return document, None, False
     previous_segments = [dict(item) for item in (document.current_segments or [])]
     previous_revision = int(document.revision or 0)
     from reviewer_timing_capture import timing_capture
