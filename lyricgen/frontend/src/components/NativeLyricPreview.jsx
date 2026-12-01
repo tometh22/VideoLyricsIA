@@ -129,7 +129,7 @@ export default function NativeLyricPreview({ segments, settings, jobId, request,
     else element.pause();
   }, [currentTime, isPlaying, backgroundUrl]);
 
-  return <div ref={frame} className="relative overflow-hidden rounded-xl bg-[#0a0910]" style={{ aspectRatio: dimensions.width / dimensions.height }} data-testid="native-lyric-preview" aria-label={t("review_workspace.render_preview") || "Vista previa del texto del video"}>
+  return <div ref={frame} className="relative overflow-hidden rounded-xl bg-[#0a0910]" style={{ aspectRatio: dimensions.width / dimensions.height, "--preview-aspect": dimensions.width / dimensions.height }} data-testid="native-lyric-preview" aria-label={t("review_workspace.render_preview") || "Vista previa del texto del video"}>
     {backgroundUrl && <video ref={video} src={backgroundUrl} muted loop playsInline className="absolute inset-0 h-full w-full object-cover" />}
     <div ref={host} role="img" aria-label={imageLabel} aria-busy={state !== "ready"} className={`absolute left-0 top-0 origin-top-left ${state === "ready" ? "" : "invisible"}`}
       style={{ width: dimensions.width, height: dimensions.height, transform: `scale(${displayWidth / dimensions.width})` }} />

@@ -1094,7 +1094,7 @@ export default function LyricsTimeline({
 
       {(
         <div data-testid="timeline-selection-help" aria-live="polite" className="flex items-center gap-2.5 border-b border-brand/20 bg-gradient-to-r from-brand/20 via-brand/10 to-transparent px-4 sm:px-5 py-2.5 flex-wrap">
-          <span className="inline-flex h-7 items-center rounded-lg bg-brand px-2.5 text-[11px] font-semibold text-white shadow-lg shadow-brand/20">{selectedIds.size} {selectedIds.size === 1 ? "línea" : "líneas"}</span>
+          <span className="inline-flex h-7 min-w-[76px] items-center justify-center whitespace-nowrap rounded-lg bg-brand px-2.5 text-[11px] font-semibold tabular-nums text-white shadow-lg shadow-brand/20">{selectedIds.size} {selectedIds.size === 1 ? "línea" : "líneas"}</span>
           <span className="text-[11px] text-ink-secondary">{t("timeline.move_selection", "Mover selección")}</span>
           <div className="inline-flex overflow-hidden rounded-lg ring-1 ring-white/[0.12]">
             <button type="button" disabled={!selectedIds.size} onClick={() => nudgeSelection(-0.1)} className="h-7 px-2.5 text-[10px] text-ink-secondary hover:bg-white/[0.07] hover:text-white">{t("timeline.nudge_back", "−100 ms")}</button>
@@ -1123,7 +1123,7 @@ export default function LyricsTimeline({
               onClick={deleteSelection}
               disabled={!selectedIds.size}
               aria-keyshortcuts="Delete Backspace"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-red-400/10 px-3 text-[10px] font-semibold text-red-200 ring-1 ring-red-300/20 transition-colors hover:bg-red-400/20 hover:ring-red-300/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-200"
+              className="inline-flex h-8 min-w-[144px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-red-400/10 px-3 text-[10px] font-semibold text-red-200 ring-1 ring-red-300/20 transition-colors hover:bg-red-400/20 hover:ring-red-300/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-200"
             >
               <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13M10 11v5m4-5v5" strokeLinecap="round" strokeLinejoin="round" />

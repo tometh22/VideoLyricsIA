@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import Listbox from "./Listbox";
 import { UploadTour, MotionStudioCoach } from "./OnboardingTour";
@@ -18,6 +18,7 @@ import { useJobBeats } from "../hooks/useJobBeats";
 import { stairRows, DegradeArt, HEART_PATH } from "./lookPreviewLayouts";
 import { canCreateArtTrack } from "../lib/artTrackAccess";
 import EditPlanSummary from "./EditPlanSummary";
+import useReviewWorkspaceSplit from "../hooks/useReviewWorkspaceSplit";
 import useBackgroundPreviewTokens, { backgroundPreviewUrl } from "../hooks/useBackgroundPreviewTokens";
 
 const REACTIVE_EFFECT_CODES = new Set([
@@ -253,6 +254,8 @@ export default function UploadZone({
   // montamos bajo el video en el paso 6. LyricsEditor portalea ahí su player
   // bar, así la columna de la letra queda full y se scrollea menos.
   onPlayerSlotRef = null,
+  onPreviewSlotRef = null,
+  nativeReviewPreview = false,
   // Post-render edit mode (App.jsx EditLyricsRoute):
   // - lockedSteps: IDs de pasos no navegables (típicamente [1,2,3,5] en
   //   modo edición de un job ya renderizado — esos cambios requieren
@@ -472,6 +475,31 @@ export default function UploadZone({
   // animation control again. The toggle pill above the preview lets
   // the operator override either way.
   const [previewFace, setPreviewFace] = useState("lyrics");
+  const previewStageRef = useRef(null);
+  const fullscreenButtonRef = useRef(null);
+  const [previewFullscreen, setPreviewFullscreen] = useState(false);
+  const [previewFullscreenError, setPreviewFullscreenError] = useState("");
+  useEffect(() => {
+    const update = () => setPreviewFullscreen(document.fullscreenElement === previewStageRef.current && Boolean(previewStageRef.current));
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
+  }, []);
+  const togglePreviewFullscreen = async () => {
+    setPreviewFullscreenError("");
+    try {
+      if (document.fullscreenElement === previewStageRef.current) {
+        await document.exitFullscreen();
+        fullscreenButtonRef.current?.focus();
+      } else {
+        if (!previewStageRef.current?.requestFullscreen) throw new Error("fullscreen unavailable");
+        await previewStageRef.current.requestFullscreen();
+        previewStageRef.current.focus();
+      }
+    } catch {
+      setPreviewFullscreenError(t("preview.fullscreen_error") || "No se pudo ampliar la vista. Volvé a intentarlo.");
+    }
+  };
+
   // Discoverability fix (incidente Clari 19-jul, "no encuentro dónde
   // agrandar el título"): los controles de la portada (Disposición +
   // Tamaño del título) viven AL FONDO del panel de tipografía, debajo
@@ -928,6 +956,8 @@ export default function UploadZone({
     if (Array.isArray(lockedSteps) && lockedSteps.length > 0) return 6;
     return 1;
   });
+  const reviewSplit = useReviewWorkspaceSplit(wizardStep === 6 && hasReviewableContent);
+  const workspaceId = useId();
   // Step 6 es clickeable cuando hay contenido de review activo O cuando
   // estamos en modo post-render edit (lockedSteps set). Cuando no hay,
   // el cap es step 5 (los pasos 1-5 son siempre clickables).
@@ -4142,38 +4172,17 @@ export default function UploadZone({
           </p>
         </div>
       ) : (
-      /* UI F1+F2+F3 (2026-05-26): el grid se reconfigura cuando el
-         wizard llega al paso 6. En pasos 1-5 el operador está
-         configurando opciones — preview central grande tiene sentido.
-         En paso 6 está corrigiendo 60+ líneas de lyric, una actividad
-         que necesita ancho horizontal en el panel derecho. Reparto:
-
-           Pasos 1-5 (configurar):  190px sidebar + 1fr preview + 460px max derecha
-           Paso 6 (trabajar):       56px sidebar (icon-only) + 320px preview thumbnail + 1fr derecha
-
-         A 1500 px viewport en paso 6 el panel de trabajo gana +640 px
-         vs el layout original. El sidebar se reduce a iconos numerados
-         con tooltip; el preview pasa a thumbnail con compact=true
-         (oculta caption de movement/effect que ya no se está editando). */
+      /* Configuration keeps its step rail; lyric review shares the workspace
+         between a resizable monitor and editor, with navigation above. */
       (() => {
         const isStep6 = wizardStep === 6 && hasReviewableContent;
-        // QA fix 2026-05-28 (UX, polish, 2nd pass): el operador reportó
-        // que con 168 px el label "Tipografía & Animación" se clippeaba
-        // contra el borde del column (overflow-hidden del scroll
-        // context). Subimos a 200 px — cubre cómodamente todos los
-        // labels en es/en/pt incluso con el icono numérico + padding.
-        // El preview baja a 360-500 px (≈40 px menos) lo cual sigue
-        // bien usable para el operador.
+        // Lyrics review needs a readable monitor, not a thumbnail. Move the
+        // step navigation above the two working columns and share their width.
         const gridCols = isStep6
-          ? "lg:grid-cols-[170px_minmax(200px,260px)_minmax(0,1fr)]"
+          ? "lg:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.1fr)] lg:grid-rows-[auto_minmax(0,1fr)]"
           : "lg:grid-cols-[190px_minmax(0,1fr)_minmax(400px,460px)]";
         const gridGap = isStep6 ? "gap-4" : "gap-6";
-        // Studio focus: when LyricsEditor emits `editor-focus-mode`, collapse
-        // the three-column wizard into a two-column editing workspace. The
-        // step rail disappears, but the live preview stays docked at a compact
-        // 320–400 px so the operator can keep watching the video while the
-        // timeline uses all remaining width. Returning to the regular mode
-        // restores the original three-column wizard automatically.
+        // Keep a stable readable split when timing tools enter focus mode.
         return (
         // QA fix 2026-05-28: grid pasa a llenar el alto del padre y a ser
         // su propio scroll context en lg+. items-start mantiene la
@@ -4182,7 +4191,9 @@ export default function UploadZone({
         // lg:min-h-0 deja la grid ocupar el espacio que el flex-col
         // exterior le da. lg:overflow-hidden previene que la grid haga
         // overflow al body — el scroll vive en la columna RIGHT.
-        <div className={`wizard-workspace-grid flex flex-col lg:grid ${gridCols} ${gridGap} [.editor-focus-mode_&]:lg:grid-cols-[clamp(240px,19vw,290px)_minmax(0,1fr)] [.editor-focus-mode_&]:gap-4 items-start lg:items-stretch lg:h-full lg:min-h-0 lg:overflow-hidden lg:flex-1`}>
+        <div ref={reviewSplit.gridRef} data-review-split={isStep6 ? String(reviewSplit.active) : undefined}
+          style={isStep6 ? { "--review-columns": reviewSplit.columns } : undefined}
+          className={`wizard-workspace-grid flex flex-col lg:grid ${gridCols} ${gridGap} [.editor-focus-mode_&]:lg:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.1fr)] [.editor-focus-mode_&]:gap-4 items-start lg:items-stretch lg:h-full lg:min-h-0 lg:overflow-hidden lg:flex-1`}>
 
         {/* LEFT — step rail (vertical on desktop, horizontal pills on mobile).
             Paso 6 "Lyrics" se ve siempre; está deshabilitado hasta que
@@ -4190,11 +4201,8 @@ export default function UploadZone({
             se activa, una creación nueva auto-avanza a step 6. Editar y
             Variante recorren sus cuatro pasos en orden.
 
-            QA fix 2026-05-28 (UX): la versión anterior ocultaba labels en
-            step 6 para ganar espacio. Operador reportó que no se entendía
-            qué era cada paso. Volvemos a mostrar labels SIEMPRE — el
-            grid arriba se ajustó a 168 px de sidebar para acomodarlas. */}
-        <nav className="wizard-step-rail flex lg:flex-col gap-1.5 lg:gap-1 overflow-x-auto lg:overflow-visible lg:sticky lg:top-4 w-full lg:w-auto order-first [.editor-focus-mode_&]:hidden">
+            Keep readable labels above the two-column lyric review. */}
+        <nav className={`wizard-step-rail flex ${isStep6 ? "lg:col-span-3 lg:flex-row" : "lg:flex-col lg:sticky lg:top-4 [.editor-focus-mode_&]:hidden"} gap-1.5 lg:gap-1 overflow-x-auto lg:overflow-visible w-full lg:w-auto order-first`}>
           {_displayWizardSteps.map((s, displayIndex) => {
             const isLyrics = s.id === 6;
             const lyricsDisabled = isLyrics && !hasReviewableContent;
@@ -4234,15 +4242,17 @@ export default function UploadZone({
           })}
         </nav>
 
-        {/* CENTER — stage: live preview of the result.
-
-            UI F3 (2026-05-26): en paso 6 el preview se monta con
-            compact=true → el componente oculta el caption inferior
-            de movement/effect (controles que ya no se están
-            editando), y el max-width del contenedor se ajusta al
-            grid column (260-320 px). Mantiene sticky para acompañar
-            el scroll del timeline en el panel derecho. */}
-        <div className="wizard-preview-stage lg:sticky lg:top-4 space-y-2 min-w-0 w-full">
+        {/* The review monitor shares available width with the editor and
+            stays alongside its scrollable controls. Fullscreen keeps the
+            same monitor and audio-player portal. */}
+        <div id={`${workspaceId}-preview`} ref={previewStageRef} tabIndex={-1} data-testid="wizard-preview-stage" className="wizard-preview-stage lg:sticky lg:top-4 space-y-2 min-w-0 w-full outline-none">
+          {isStep6 && <div data-preview-fullscreen-controls className="flex justify-end">
+            <button type="button" ref={fullscreenButtonRef} onClick={togglePreviewFullscreen}
+              aria-pressed={previewFullscreen} className="rounded-lg px-3 py-2 text-xs text-white ring-1 ring-white/20 hover:bg-white/10">
+              {previewFullscreen ? (t("preview.exit_fullscreen") || "Salir de pantalla completa") : (t("preview.fullscreen") || "Pantalla completa")}
+            </button>
+          </div>}
+          {previewFullscreenError && <p role="status" className="text-xs text-amber-200">{previewFullscreenError}</p>}
           {/* UI v1.1 (2026-05-30): toggle pill — "Letra / Portada". The
               central preview shows whichever face is selected; the bottom
               fan-out of states (Lyrics editor, batch progress, ready, etc.)
@@ -4278,6 +4288,7 @@ export default function UploadZone({
               so the operator's eye never has to travel. Same proportions
               (aspect-video) as WizardLivePreview, so the layout doesn't
               jump when toggling. */}
+          <div data-preview-monitor>
           {previewFace === "title" ? (
             <TitleCardPreview
               artist={titlePreviewArtist}
@@ -4359,6 +4370,8 @@ export default function UploadZone({
               )}
               <span className="absolute top-2 left-2 text-[10px] uppercase tracking-[0.18em] text-white/70">{t("upload.video_type_art") || "Art Track"}</span>
             </div>
+          ) : isStep6 && nativeReviewPreview ? (
+            <div data-testid="editor-native-preview-slot" ref={onPreviewSlotRef} className="min-w-0 rounded-xl overflow-hidden bg-surface-2" />
           ) : (bgMode === "auto" || bgMode === "library" || (bgMode === "custom" && customPreviewUrl)) ? (
             <WizardLivePreview
               style={style}
@@ -4463,9 +4476,10 @@ export default function UploadZone({
               {t("upload.bg_custom_tab") || "Fondo subido"}
             </div>
           )}
+          </div>
           <p className="text-[10px] text-gray-600 px-1">
             {isStep6
-              ? "La letra resaltada sigue el reproductor; esta vista muestra la línea activa durante la reproducción."
+              ? (nativeReviewPreview ? "Letra y cortes del render final. El fondo es de referencia hasta generarlo." : "La letra resaltada sigue el reproductor; esta vista muestra la línea activa durante la reproducción.")
               : (_previewLyric
                 ? `Referencia de letra: ${_previewLyric}${files.length > 1 ? ` · +${files.length - 1}` : ""}`
                 : (t("upload.preview_disclaimer") || "Aproximación del mood y el movimiento. El fondo final lo genera la IA."))}
@@ -4481,9 +4495,18 @@ export default function UploadZone({
               Lo portalea acá, bajo el video, para que la columna derecha
               quede full con la letra. Fuera del paso 6 no se monta. */}
           {isStep6 && onPlayerSlotRef && (
-            <div ref={onPlayerSlotRef} className="mt-1" data-testid="wizard-player-slot" />
+            <div ref={onPlayerSlotRef} data-preview-player className="mt-1" data-testid="wizard-player-slot" />
           )}
         </div>
+
+        {isStep6 && <div {...reviewSplit.dividerProps}
+          aria-label={t("preview.resize_panels")}
+          aria-controls={`${workspaceId}-preview ${workspaceId}-controls`}
+          aria-valuetext={t("preview.resize_value", { percent: reviewSplit.dividerProps["aria-valuenow"] })}
+          title={t("preview.resize_hint")}
+          className="wizard-review-divider rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-brand-light">
+          <span aria-hidden="true" className="h-14 w-1 rounded-full bg-white/25" />
+        </div>}
 
         {/* RIGHT — active step controls only (revealed one step at a time).
             QA fix 2026-05-28: en lg+ este es el único scroll context del
@@ -4503,7 +4526,7 @@ export default function UploadZone({
             Multi-escena, el modo más alto) quedaba TAPADO detrás del footer y no
             se podía scrollear por encima ("trabado", QA 2026-07-01). El padding
             reserva el espacio del CTA fijo. En mobile el outer ya tiene pb-28. */}
-        <div className="wizard-controls-panel space-y-4 min-w-0 w-full px-1.5 py-0.5 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pb-24">
+        <div id={`${workspaceId}-controls`} className="wizard-controls-panel space-y-4 min-w-0 w-full px-1.5 py-0.5 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pb-24">
           {files.length > 1 && (
             <div className="flex items-center gap-1.5 px-1">
               <span className="inline-flex items-center gap-1.5 text-[10px] text-gray-500 uppercase tracking-[0.16em]">
