@@ -21833,6 +21833,7 @@ def admin_create_delivery_from_job(
     # Files were copied without transactions; only the guarded pointer switch
     # and request resolution share this short transaction.
     delivery.published_file_keys = prepared_snapshot
+    delivery_freshness.remember_published_render(delivery, fingerprint)
     archive_duplicate(duplicate, now)
 
     # Explicit final review binds exactly one case to this cut. Publishing

@@ -97,6 +97,7 @@ def test_campaign_bulk_updates_the_portal_row_and_does_not_insert_locally(
                 portal_id="chile", added_by_user_id=1, added_at=datetime.now(timezone.utc),
                 published_revision=2, published_render_fingerprint="0" * 64,
                 published_file_keys={"video": "old/lyric_video.mp4"},
+                file_sizes={"video": 10, "_latest_render_fingerprint": "f" * 64},
                 content_updated_at=datetime.now(timezone.utc) - timedelta(days=30),
             )
             portal.add(existing)
@@ -114,6 +115,9 @@ def test_campaign_bulk_updates_the_portal_row_and_does_not_insert_locally(
             assert row.job_id == job_id
             assert row.published_revision == 3
             assert row.published_render_fingerprint != "0" * 64
+            assert row.file_sizes["_latest_render_fingerprint"] == row.published_render_fingerprint
+            assert row.file_sizes["video"] == 10
+            assert client_correction_unpublished(None, row) is False
             assert portal.query(Delivery).filter(Delivery.job_id == job_id).count() == 1
         with SessionLocal() as local:
             assert local.query(Delivery).filter(Delivery.job_id == job_id).count() == 0
@@ -259,6 +263,8 @@ def test_correction_is_served_and_then_the_request_can_close(
     db.expire_all()
     assert request.resolved_at is None
 
+    delivery.file_sizes = {"video": 20, "_latest_render_fingerprint": "f" * 64}
+    db.commit()
     again = client.post(
         f"/admin/deliveries/from-job/{job.job_id}",
         headers=auth(admin_token), json={},
@@ -268,6 +274,9 @@ def test_correction_is_served_and_then_the_request_can_close(
     delivery = db.get(Delivery, request.delivery_id)
     assert delivery.published_revision == old_revision + 1
     assert delivery.published_render_fingerprint == render_fingerprint(job)
+    assert delivery.file_sizes["_latest_render_fingerprint"] == delivery.published_render_fingerprint
+    assert delivery.file_sizes["video"] == 20
+    assert client_correction_unpublished(None, delivery) is False
     served = portal_key(delivery, "video")
     assert served == delivery.published_file_keys["video"]
     assert served != old_key

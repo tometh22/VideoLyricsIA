@@ -1332,6 +1332,7 @@ def process_delivery_batch(operation_id: str) -> dict[str, int]:
                         archive_duplicate(duplicate, _now())
                         active.published_file_keys = pinned
                         active.published_render_fingerprint = delivery_freshness.render_fingerprint(job)
+                        delivery_freshness.remember_published_render(active, active.published_render_fingerprint)
                         active.stale_since = None; active.stale_reason = None
                         if changed:
                             active.published_revision = (active.published_revision or 1) + 1

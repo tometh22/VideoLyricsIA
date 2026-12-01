@@ -335,6 +335,25 @@ def client_correction_unpublished(job, delivery) -> bool:
     return has_unpublished_changes(delivery)
 
 
+def remember_published_render(delivery, fingerprint: str | None) -> None:
+    """El corte que acabamos de publicar es el render vigente de esta fila.
+
+    ``note_latest_render`` sólo toca entregas que ya tienen ese ``job_id``.
+    Reemplazar el job de una fila del portal (o publicar encima de un
+    fingerprint anotado del corte anterior) dejaba
+    ``file_sizes._latest_render_fingerprint`` viejo. El portal, cuando no
+    puede ver el job, comparaba contra eso y dejaba «Corrección sin
+    publicar» para siempre, incluso después de publicar de nuevo.
+    """
+    if delivery is None or not fingerprint:
+        return
+    sizes = dict(getattr(delivery, "file_sizes", None) or {})
+    if sizes.get(LATEST_RENDER_FINGERPRINT_KEY) == fingerprint:
+        return
+    sizes[LATEST_RENDER_FINGERPRINT_KEY] = fingerprint
+    delivery.file_sizes = sizes
+
+
 def note_latest_render(job_id: str) -> int:
     """Record the current render identity on the portal delivery rows.
 
