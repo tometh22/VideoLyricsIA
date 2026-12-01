@@ -1723,3 +1723,127 @@ def test_review_identity_shared_frontend_contract():
     cases = json.loads((Path(__file__).resolve().parents[2] / "frontend" / "src" / "shared" / "reviewLineIds.json").read_text())
     for case in cases:
         assert batch._review_line_ids(case["segments"]) == case["expected"], case["name"]
+
+
+def _standard_quality(item):
+    audio = hashlib.sha256(item.id.encode()).hexdigest()
+    return audio, {
+        "analysis_status": "complete",
+        "reference_hypothesis": build_reference_hypothesis(
+            text="Letra", provider="gemini", audio_sha256=audio, audio_revision=1,
+            source_kind="gemini_complete_audio_derived", complete_audio_verified=True,
+        ),
+    }
+
+
+def _qc_job(db, campaign, item, user, *, title=None, status="pending_review", quality="standard", text="Letra"):
+    if title:
+        item.title = title
+    audio, standard = _standard_quality(item)
+    job = Job(
+        job_id=uuid.uuid4().hex[:12], user_id=user.id, tenant_id=campaign.tenant_id,
+        artist=item.artist, song_title=title or item.title, filename=item.filename,
+        campaign_id=campaign.id, campaign_item_id=item.id, workload_class="batch",
+        status=status, input_audio_sha256=audio, audio_revision=1,
+        segments_json=[{"start": 0, "end": 1, "text": text}],
+        transcription_quality=standard if quality == "standard" else {},
+    )
+    db.add(job)
+    db.flush()
+    return job
+
+
+def _claim_final(campaign, actor, db, **overrides):
+    args = dict(
+        stage="final", skip_job_id=None, search=None, version=None, artist=None,
+        reviewed_by=None, portal=None, cls=None, x_editor_session="qc_nav_session",
+        current_user=actor, db=db,
+    )
+    args.update(overrides)
+    result = batch.claim_next_stage_review(campaign.id, **args)
+    job_id = result.get("job_id")
+    if job_id:
+        document = db.query(EditorDocument).filter(EditorDocument.job_id == job_id).one()
+        release_lock(db, document, actor["id"], session_id=args["x_editor_session"])
+        db.commit()
+    return result
+
+
+def test_final_claim_follows_the_campaign_list_instead_of_studio_then_color(db, monkeypatch):
+    """The QC screen is ordinal. Studio-before-live then green/yellow/red is not."""
+    monkeypatch.setenv("BATCH_CAMPAIGN_ENABLED", "1")
+    campaign = _campaign(db, 2)
+    user = db.query(User).first()
+    actor = {"id": user.id, "tenant_id": campaign.tenant_id, "role": "admin"}
+    items = db.query(BatchCampaignItem).filter_by(campaign_id=campaign.id).order_by(
+        BatchCampaignItem.ordinal,
+    ).all()
+    live = _qc_job(db, campaign, items[0], user, title="Tema Live")
+    studio = _qc_job(db, campaign, items[1], user, title="Tema studio")
+    db.add(AuditLog(
+        action="semaforo.verdict.v2",
+        detail={"job_id": studio.job_id, "color": "green", "rank_key": 0},
+    ))
+    db.add(AuditLog(
+        action="semaforo.verdict.v2",
+        detail={"job_id": live.job_id, "color": "red", "rank_key": 20},
+    ))
+    db.commit()
+    result = _claim_final(campaign, actor, db)
+    assert result["job_id"] == live.job_id
+
+
+def test_final_claim_keeps_version_classification_and_change_requests(db, monkeypatch):
+    monkeypatch.setenv("BATCH_CAMPAIGN_ENABLED", "1")
+    campaign = _campaign(db, 3)
+    user = db.query(User).first()
+    actor = {"id": user.id, "tenant_id": campaign.tenant_id, "role": "admin"}
+    items = db.query(BatchCampaignItem).filter_by(campaign_id=campaign.id).order_by(
+        BatchCampaignItem.ordinal,
+    ).all()
+    live = _qc_job(db, campaign, items[0], user, title="Tema Live")
+    manual = _qc_job(db, campaign, items[1], user, title="Tema manual", quality="manual", text="")
+    review = _qc_job(db, campaign, items[2], user, title="Tema cambios")
+    published = Job(
+        job_id=uuid.uuid4().hex[:12], user_id=user.id, tenant_id=campaign.tenant_id,
+        artist=review.artist, song_title=review.song_title, filename=review.filename,
+        status="done", workload_class="batch", campaign_id=campaign.id,
+        parent_job_id=review.job_id,
+        segments_json=[{"start": 0, "end": 1, "text": "Letra"}],
+    )
+    db.add(published)
+    db.commit()
+
+    from tests.test_campaign_pipeline import portal
+    import campaign_creative as creative
+
+    with portal([(published.job_id, "chile", campaign.tenant_id, 1)]) as session:
+        monkeypatch.setattr(creative, "scoped_deliveries_db", session)
+        assert _claim_final(campaign, actor, db, version="studio", x_editor_session="qc_nav_studio1")["job_id"] == manual.job_id
+        assert _claim_final(campaign, actor, db, version="live", x_editor_session="qc_nav_live01")["job_id"] == live.job_id
+        assert _claim_final(campaign, actor, db, cls="manual_full", x_editor_session="qc_nav_manual1")["job_id"] == manual.job_id
+        assert _claim_final(campaign, actor, db, cls="standard", x_editor_session="qc_nav_std001")["job_id"] == live.job_id
+        # The open request hangs on the published cut, the same signal the
+        # campaign list uses for "Con cambios solicitados".
+        changes = _claim_final(campaign, actor, db, portal="changes", x_editor_session="qc_nav_change")
+        assert changes["job_id"] == review.job_id
+        assert _claim_final(
+            campaign, actor, db, portal="changes", version="live", x_editor_session="qc_nav_none01",
+        )["job_id"] is None
+
+
+def test_final_claim_does_not_guess_when_change_requests_cannot_be_read(db, monkeypatch):
+    monkeypatch.setenv("BATCH_CAMPAIGN_ENABLED", "1")
+    campaign = _campaign(db, 1)
+    user = db.query(User).first()
+    actor = {"id": user.id, "tenant_id": campaign.tenant_id, "role": "admin"}
+    item = db.query(BatchCampaignItem).filter_by(campaign_id=campaign.id).one()
+    _qc_job(db, campaign, item, user)
+    db.commit()
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("portal down")
+
+    monkeypatch.setattr("campaign_creative.portal_history", broken)
+    result = _claim_final(campaign, actor, db, portal="changes")
+    assert result == {"job_id": None, "empty": True}

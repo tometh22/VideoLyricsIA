@@ -7,10 +7,11 @@ import { reanchorHttpFailure } from "./lib/reanchorResult";
 import { pollReanchorTask } from "./lib/reanchorTask";
 import { useState, useRef, useCallback, useEffect, lazy, Suspense, useMemo } from "react";
 import { safeReviewReturnPath } from "./lib/reviewerNavigation";
+import { openedFromCampaignList, sidebarActiveView } from "./lib/sidebarView";
 import { clearCampaignResourceCache } from "./hooks/useCampaignResource";
 import {
   Routes, Route, Navigate, Outlet,
-  useNavigate, useLocation, useParams,
+  useNavigate, useLocation, useParams, useOutletContext,
 } from "react-router-dom";
 import { useI18n } from "./i18n";
 import { IS_PRODUCTION, APP_ENV } from "./env";
@@ -586,21 +587,27 @@ function UpgradeNudge({ user }) {
   );
 }
 
+function useCampaignSidebarFlag(campaignId) {
+  const outlet = useOutletContext();
+  const setCampaignVideo = outlet?.setCampaignVideo;
+  useEffect(() => {
+    setCampaignVideo?.(Boolean(campaignId));
+    return () => setCampaignVideo?.(false);
+  }, [campaignId, setCampaignVideo]);
+}
+
 function AppShell({ user, history, sidebarOpen, setSidebarOpen, onLogout, onOpenSearch, onStartNewBatch }) {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const { pathname } = useLocation();
-  const activeView =
-    pathname.startsWith("/review/") ? "review_queue" :
-    (pathname === "/new" || pathname === "/review" || pathname === "/generating") ? "new" :
-    (pathname === "/videos" || pathname.startsWith("/videos/")) ? "history" :
-    pathname === "/admin/cola" ? "review_queue" :
-    pathname.startsWith("/campaigns") ? "campaigns" :
-    pathname === "/team" ? "team" :
-    pathname === "/my-tasks" ? "my_tasks" :
-    pathname === "/account" ? "settings" :
-    pathname === "/admin" ? "admin" :
-    "dashboard";
+  const { pathname, search } = useLocation();
+  const [campaignVideo, setCampaignVideo] = useState(false);
+  // A campaign video lives at /videos/:id, the same route as Historial.
+  // Highlight Campañas once /status says the job belongs to one, and
+  // immediately when the link itself came from the campaign list.
+  const activeView = sidebarActiveView(pathname, {
+    campaignVideo: campaignVideo || openedFromCampaignList(search),
+  });
+  const outletContext = useMemo(() => ({ setCampaignVideo }), [setCampaignVideo]);
 
   useEffect(() => {
     const mobile = window.matchMedia("(max-width: 767px)");
@@ -669,7 +676,7 @@ function AppShell({ user, history, sidebarOpen, setSidebarOpen, onLogout, onOpen
     return (
       <div className="min-h-screen">
         <ServiceStatusBanner />
-        <Outlet />
+        <Outlet context={outletContext} />
       </div>
     );
   }
@@ -717,7 +724,7 @@ function AppShell({ user, history, sidebarOpen, setSidebarOpen, onLogout, onOpen
         {/* Content */}
         <main className="relative z-10 px-4 md:px-8 pt-6 pb-24">
           <GiftCreditsBanner user={user} />
-          <Outlet />
+          <Outlet context={outletContext} />
         </main>
       </div>
     </div>
@@ -740,6 +747,7 @@ function JobDetailRoute({ fetchHistory }) {
   const location = useLocation();
   const returnTo = safeReviewReturnPath(new URLSearchParams(location.search).get("return_to"));
   const [job, setJob] = useState(null);
+  useCampaignSidebarFlag(job?.campaign_id);
   const [error, setError] = useState(false);
 
   useEffect(() => {
@@ -1007,6 +1015,8 @@ function EditLyricsRoute({
   //         "not_found" | "error". Loading hasta que tanto el job como
   // las URLs firmadas aterricen; ready hace montar el wizardScreen.
   const [state, setState] = useState({ status: "loading" });
+  const [campaignSidebarId, setCampaignSidebarId] = useState(null);
+  useCampaignSidebarFlag(campaignSidebarId);
 
   useEffect(() => {
     let alive = true;
@@ -1015,6 +1025,7 @@ function EditLyricsRoute({
     let reactiveAudioRequestInFlight = false;
     if (editorAudioRetryRef) editorAudioRetryRef.current = null;
     setState({ status: "loading" });
+    setCampaignSidebarId(null);
     track("edit.entered", { job_id: id });
 
     // Re-hidrate from snapshot when refreshing mid-edit: el operador
@@ -1075,6 +1086,7 @@ function EditLyricsRoute({
         if (alive) setState({ status: "error" });
         return;
       }
+      if (alive) setCampaignSidebarId(job.campaign_id || null);
 
       let resolvedChangeRequestContext;
       try {
@@ -1559,10 +1571,13 @@ function VariantWizardRoute({
   // status: "loading" | "ready" | "no_segments" | "not_done" |
   //         "not_found" | "art_track" | "error"
   const [state, setState] = useState({ status: "loading" });
+  const [campaignSidebarId, setCampaignSidebarId] = useState(null);
+  useCampaignSidebarFlag(campaignSidebarId);
 
   useEffect(() => {
     let alive = true;
     setState({ status: "loading" });
+    setCampaignSidebarId(null);
     track("variant.entered", { job_id: id });
 
     (async () => {
@@ -1587,6 +1602,7 @@ function VariantWizardRoute({
         if (alive) setState({ status: "error" });
         return;
       }
+      if (alive) setCampaignSidebarId(job.campaign_id || null);
 
       // El backend sólo crea variantes de jobs aprobados (400 en cualquier
       // otro status). Cortamos acá para no montar un wizard entero que

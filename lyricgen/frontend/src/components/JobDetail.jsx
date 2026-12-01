@@ -22,6 +22,9 @@ import JobSettingsCard from "./JobSettingsCard";
 import { SingleGeneratingHero } from "./BatchProgress";
 import { hasArtTrackAccess } from "../lib/artTrackAccess";
 import { safeReviewReturnPath } from "../lib/reviewerNavigation";
+import {
+  nextStageReviewQuery, qcApproveDestination, shouldClaimNextQcVideo,
+} from "../lib/qcApproveNavigation";
 import { reviewJobPath } from "../lib/reviewJobRoute";
 import { editorSessionHeaders } from "../lib/editorSession";
 import { translateBackendError } from "../lib/lyricsEditSubmit";
@@ -1805,26 +1808,39 @@ export default function JobDetail({ job, onBack, onJobUpdate }) {
         });
       }
       if (job.campaign_id) {
+        const leave = (next) => {
+          const destination = qcApproveDestination({
+            campaignId: job.campaign_id,
+            jobId: job.job_id,
+            returnTo: campaignReturn,
+            next,
+          });
+          if (destination) navigate(destination);
+        };
         const releaseRes = await fetch(`${API}/editor/${job.job_id}/lock`, {
           method: "DELETE",
           headers: { ...authHeaders(), ...editorSessionHeaders() },
         });
-        // Approval already succeeded. If release fails, return to the queue
-        // instead of claiming another song while this lock may still be held.
-        if (!releaseRes.ok) {
-          navigate(campaignReturn || `/campaigns/${job.campaign_id}?view=history`);
+        // Approval already succeeded. If release fails, return to where the
+        // operator came from instead of claiming another song while this
+        // lock may still be held. The same applies when they did not open
+        // the video from the campaign list: a change request, the review
+        // queue, or a direct link must not jump to another song.
+        if (!releaseRes.ok || !shouldClaimNextQcVideo(campaignReturn)) {
+          leave(null);
           return;
         }
-        const nextQuery = new URLSearchParams({ stage: "final", skip_job_id: job.job_id });
-        const filters = new URLSearchParams(campaignReturn?.split("?")[1] || "");
-        if (filters.get("q")) nextQuery.set("search", filters.get("q"));
-        if (filters.get("artist")) nextQuery.set("artist", filters.get("artist"));
-        const nextRes = await fetch(
-          `${API}/batch/campaigns/${job.campaign_id}/review-queue/next?${nextQuery}`,
-          { method: "POST", headers: { ...authHeaders(), ...editorSessionHeaders() } },
-        );
-        const next = await nextRes.json().catch(() => ({}));
-        navigate(nextRes.ok && next.job_id ? withReturn(next.open_path || `/videos/${next.job_id}`) : campaignReturn || `/campaigns/${job.campaign_id}?view=history`);
+        let next = null;
+        try {
+          const nextRes = await fetch(
+            `${API}/batch/campaigns/${job.campaign_id}/review-queue/next?${nextStageReviewQuery(campaignReturn, job.job_id)}`,
+            { method: "POST", headers: { ...authHeaders(), ...editorSessionHeaders() } },
+          );
+          next = nextRes.ok ? await nextRes.json().catch(() => ({})) : null;
+        } catch {
+          next = null;
+        }
+        leave(next);
       }
     } catch (err) {
       alert({

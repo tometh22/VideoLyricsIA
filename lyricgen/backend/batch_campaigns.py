@@ -2420,6 +2420,98 @@ def review_queue(
     }
 
 
+_PORTAL_FILTERS = frozenset({
+    "sent", "unsent", "outdated", "resend_ready", "resend_review", "changes",
+})
+_CLASSIFICATION_FILTERS = frozenset({"standard", "timing_targeted", "manual_full"})
+
+
+def _review_priority(item: BatchCampaignItem, job: Job) -> str:
+    evidence = _review_inputs(item, job)
+    return _review_classification(
+        job=job,
+        quality=evidence["quality"],
+        reference_available=evidence["reference_available"],
+        metadata_review_required=evidence["metadata_review_required"],
+        empty_transcription=evidence["empty_transcription"],
+        doubt_count=evidence["doubt_count"],
+        timing_windows=evidence["timing_windows"],
+    )["review_priority"]
+
+
+def _portal_index(db: Session, campaign: BatchCampaign, pairs):
+    """Portal rows for these songs, including variant cuts.
+
+    None when the portal DB cannot be read. A change request often stays on
+    the published cut while the job in review is a newer (or the same) one,
+    which is how the campaign list counts "Con cambios solicitados".
+    """
+    from campaign_creative import portal_history
+
+    principal_item = {job.job_id: item.id for job, item in pairs if item.id}
+    item_of = dict(principal_item)
+    if principal_item:
+        root = select(
+            Job.job_id.label("job_id"),
+            Job.job_id.label("root_id"),
+        ).where(
+            Job.job_id.in_(list(principal_item)),
+            Job.tenant_id == campaign.tenant_id,
+            Job.pilot_id.is_(None),
+        ).cte(recursive=True)
+        child = select(Job.job_id, root.c.root_id).join(
+            root, Job.parent_job_id == root.c.job_id,
+        ).where(
+            Job.tenant_id == campaign.tenant_id,
+            Job.pilot_id.is_(None),
+            or_(Job.campaign_id.is_(None), Job.campaign_id == campaign.id),
+        )
+        lineage = root.union(child)
+        for job_id, root_id in db.execute(select(lineage.c.job_id, lineage.c.root_id)).all():
+            item_id = principal_item.get(root_id)
+            if item_id:
+                item_of[job_id] = item_id
+    try:
+        history = portal_history(list(item_of), campaign.tenant_id)
+    except Exception:
+        return None
+    pending_items: set[str] = set()
+    sent_items: set[str] = set()
+    for job_id, item_id in item_of.items():
+        row = history.get(job_id) or {}
+        if int(row.get("pending_change_requests") or 0) > 0:
+            pending_items.add(item_id)
+        if row.get("umg_portals"):
+            sent_items.add(item_id)
+    return {"history": history, "pending_items": pending_items, "sent_items": sent_items}
+
+
+def _job_matches_portal(job: Job, item: BatchCampaignItem, portal: str, index: dict) -> bool:
+    own = (index["history"].get(job.job_id) or {})
+    if portal == "changes":
+        # The list counts every open request on the song, including one that
+        # still hangs on the published cut while this review is a newer job.
+        return item.id in index["pending_items"] or int(own.get("pending_change_requests") or 0) > 0
+    if portal == "sent":
+        return item.id in index["sent_items"] or bool(own.get("umg_portals"))
+    if portal == "unsent":
+        return item.id not in index["sent_items"] and not own.get("umg_portals")
+    published = own.get("published_fingerprints") or []
+    try:
+        import delivery_freshness
+        current = delivery_freshness.render_fingerprint(job)
+    except Exception:
+        current = None
+    outdated = bool(published and current and any(fingerprint != current for fingerprint in published))
+    if portal == "outdated":
+        return outdated
+    if portal == "resend_ready":
+        return outdated and job.status == "done"
+    if portal == "resend_review":
+        return outdated and job.status != "done"
+    return False
+
+
 @router.post("/campaigns/{campaign_id}/review-queue/next")
 def claim_next_stage_review(
     campaign_id: str,
@@ -2429,6 +2521,8 @@ def claim_next_stage_review(
     version: str | None = Query(default=None, pattern="^(studio|live)$"),
     artist: str | None = None,
     reviewed_by: str | None = Query(default=None, pattern="^(me|all)$"),
+    portal: str | None = None,
+    cls: str | None = None,
     x_editor_session: str | None = Header(default=None),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -2479,11 +2573,29 @@ def claim_next_stage_review(
             or_(EditorDocument.updated_by == current_user["id"], EditorDocument.lock_user_id == current_user["id"]),
         ).all()}
         candidate_pairs = [pair for pair in candidate_pairs if pair[0].job_id in mine_ids]
-    verdicts = _latest_semaforo_verdicts(
-        db, [job.job_id for job, _item in candidate_pairs],
-    )
+    if portal and portal not in _PORTAL_FILTERS:
+        raise HTTPException(status_code=422, detail="Unsupported portal filter.")
+    if cls and cls not in _CLASSIFICATION_FILTERS:
+        raise HTTPException(status_code=422, detail="Unsupported classification filter.")
+    if cls:
+        candidate_pairs = [
+            pair for pair in candidate_pairs
+            if _review_priority(pair[1], pair[0]) == cls
+        ]
+    if portal:
+        # An unreadable portal must not advance into a song outside the filter.
+        index = _portal_index(db, campaign, candidate_pairs)
+        if index is None:
+            db.rollback()
+            return {"job_id": None, "empty": True}
+        candidate_pairs = [
+            pair for pair in candidate_pairs
+            if _job_matches_portal(pair[0], pair[1], portal, index)
+        ]
+    # The campaign QC list is ordinal. Studio/live and the semáforo are
+    # filters or lyric-queue signals, not the order of this screen.
     candidate_pairs.sort(
-        key=lambda pair: _delivery_rank(pair[1], verdicts.get(pair[0].job_id)),
+        key=lambda pair: (int(pair[1].ordinal or 0), pair[0].job_id),
     )
     from editor import acquire_lock, get_or_create_document
     for job, _item in candidate_pairs:
