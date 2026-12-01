@@ -1,6 +1,8 @@
 """PostgreSQL database layer with SQLAlchemy + async support."""
 
+import logging
 import os
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -383,6 +385,48 @@ def scoped_peer_db():
     finally:
         if db is not None:
             db.close()
+
+
+_db_logger = logging.getLogger("genly.database")
+# OperationalError a veces incluye postgresql://user:pass@host/db.
+_DB_URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
+_SECRET_KV_RE = re.compile(
+    r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key)\b\s*[=:]\s*\S+"
+)
+
+
+def _public_db_error(exc: BaseException) -> str:
+    """Primera línea del error, sin URL ni secretos."""
+    text = str(exc).split("\n", 1)[0]
+    text = _DB_URL_RE.sub("[url]", text)
+    text = _SECRET_KV_RE.sub(lambda m: f"{m.group(1)}=[redacted]", text)
+    return text[:300]
+
+
+def rollback_failed_session(session) -> None:
+    """Revierte una transacción abortada antes de devolver la conexión."""
+    if session is None:
+        return
+    try:
+        session.rollback()
+    except Exception:
+        _db_logger.warning(
+            "no se pudo revertir la sesión tras un error de lectura"
+        )
+
+
+def note_peer_read_failure(session, exc: BaseException) -> None:
+    """Peer ilegible: rollback y warning sin URL ni secretos.
+
+    El llamador tiene que descartar lo leído y seguir sin ese aporte.
+    No persiste un resultado a medias.
+    """
+    rollback_failed_session(session)
+    _db_logger.warning(
+        "lectura peer no disponible (%s): %s",
+        type(exc).__name__,
+        _public_db_error(exc),
+    )
 
 
 def pool_stats() -> dict:
