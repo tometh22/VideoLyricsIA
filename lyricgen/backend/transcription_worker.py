@@ -294,6 +294,27 @@ async def _effective_catalog_reference(
     return (candidate if candidate is not None else catalog_reference), sheet_status
 
 
+def _public_lyrics_gate(text: str, segments: list, reference_duration, audio_duration) -> dict:
+    from reference_attestation import (
+        LRCLIB_MAX_DURATION_DELTA_S, LRCLIB_MAX_EDIT_RATIO, assess_public_lyrics_gate,
+    )
+
+    def _env_float(name: str, default: float) -> float:
+        try:
+            return float(os.environ.get(name, default))
+        except (TypeError, ValueError):
+            return default
+
+    return assess_public_lyrics_gate(
+        text, segments,
+        reference_duration_s=reference_duration,
+        audio_duration_s=audio_duration,
+        max_edit_ratio=_env_float("LRCLIB_GATE_MAX_EDIT_RATIO", LRCLIB_MAX_EDIT_RATIO),
+        max_duration_delta_s=_env_float(
+            "LRCLIB_GATE_MAX_DURATION_DELTA_S", LRCLIB_MAX_DURATION_DELTA_S),
+    )
+
+
 async def _maybe_apply_catalog_reference(
     result: dict,
     audio_path: str,
@@ -350,16 +371,27 @@ async def _maybe_apply_catalog_reference(
         is_live=live,
     )
     action = reference_gate_action(report, mode="enforce", is_live=live)
+    public_gate = None
+    if str(reference.get("source_kind") or "") == "lrclib" and not live:
+        # Community lyrics get the gate validated on unseen campaign songs
+        # (duration + word distance to the audio-first ASR), not the stricter
+        # catalogue-sheet structure test. Alignment can still decline below.
+        public_gate = _public_lyrics_gate(text, result.get("segments") or [],
+                                          reference.get("lrclib_duration"), duration)
+        action = ("reference_allowed" if public_gate["allowed"]
+                  else f"public_gate_{public_gate['reasons'][0]}")
     if action != "reference_allowed":
         result["catalog_reference"] = _catalog_reference_summary(
             reference,
             status="rejected",
             used=False,
-            reason=f"attestation_{action}",
+            reason=(action if public_gate is not None else f"attestation_{action}"),
             attestation=report,
             normalization=normalization,
             effective_text_sha256=effective_text_sha256,
         )
+        if public_gate is not None:
+            result["catalog_reference"]["public_lyrics_gate"] = public_gate
         return result
 
     original = copy.deepcopy(result)
@@ -399,6 +431,8 @@ async def _maybe_apply_catalog_reference(
         normalization=normalization,
         effective_text_sha256=effective_text_sha256,
     )
+    if public_gate is not None:
+        aligned["catalog_reference"]["public_lyrics_gate"] = public_gate
     return aligned
 
 
