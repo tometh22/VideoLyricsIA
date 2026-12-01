@@ -227,8 +227,8 @@ _NON_RENDER_LYRIC_KEYS = {"_id", "id", "segment_id", "line_id", "review"}
 def render_relevant_lyric_changed(left: Any, right: Any) -> bool:
     """True when lyric text, timing, words or layout differ.
 
-    Internal line ids and review flags are ignored. Timing uses the same
-    1 ms tolerance as ``segments_equivalent``.
+    Internal line ids and review flags are ignored. Timing matches the
+    four-decimal persistence of a lyric line: 0.1 ms is a real edit.
     """
     if not isinstance(left, list) or not isinstance(right, list) or len(left) != len(right):
         return True
@@ -261,7 +261,9 @@ def render_relevant_lyric_changed(left: Any, right: Any) -> bool:
             right_end = float(right_segment.get("end") or 0)
         except (AttributeError, TypeError, ValueError):
             return True
-        if abs(left_start - right_start) > 1e-3 or abs(left_end - right_end) > 1e-3:
+        # Four decimals is the stored precision. Anything that survives that
+        # rounding moves the line; sub-precision float noise does not.
+        if round(left_start, 4) != round(right_start, 4) or round(left_end, 4) != round(right_end, 4):
             return True
         if json.dumps(comparable(left_segment), sort_keys=True, ensure_ascii=False, default=str) != json.dumps(
             comparable(right_segment), sort_keys=True, ensure_ascii=False, default=str,

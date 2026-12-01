@@ -49,11 +49,13 @@ def _mark_approved(job_id, *, status="done", segments=None):
 
 def test_render_relevant_comparison_ignores_ids_and_review_only():
     base = [{"_id": "a", "segment_id": "a", "start": 0, "end": 1.0, "text": "hola", "review": True}]
-    flags = [{"_id": "b", "segment_id": "other", "start": 0, "end": 1.0004, "text": "hola", "review": False}]
+    flags = [{"_id": "b", "segment_id": "other", "start": 0, "end": 1.00004, "text": "hola", "review": False}]
     assert render_relevant_lyric_changed(base, flags) is False
+    nudged = [{"_id": "a", "start": 0, "end": 1.0001, "text": "hola", "review": True}]
     moved = [{"_id": "a", "start": 0, "end": 1.2, "text": "hola", "review": True}]
     rewritten = [{"_id": "a", "start": 0, "end": 1.0, "text": "hola!", "review": True}]
     shifted = [{"_id": "a", "start": 0, "end": 1.0, "text": "hola", "pos": {"x": 1, "y": 2}}]
+    assert render_relevant_lyric_changed(base, nudged) is True
     assert render_relevant_lyric_changed(base, moved) is True
     assert render_relevant_lyric_changed(base, rewritten) is True
     assert render_relevant_lyric_changed(base, shifted) is True
