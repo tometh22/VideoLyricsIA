@@ -219,6 +219,101 @@ def segments_equivalent(left: Any, right: Any) -> bool:
     return True
 
 
+# Line identity and the "revisar" mark are editor metadata. They do not change
+# the pixels of a lyric video. Text, timing, word timings and layout do.
+_NON_RENDER_LYRIC_KEYS = {"_id", "id", "segment_id", "line_id", "review"}
+
+
+def render_relevant_lyric_changed(left: Any, right: Any) -> bool:
+    """True when lyric text, timing, words or layout differ.
+
+    Internal line ids and review flags are ignored. Timing uses the same
+    1 ms tolerance as ``segments_equivalent``.
+    """
+    if not isinstance(left, list) or not isinstance(right, list) or len(left) != len(right):
+        return True
+
+    def comparable(segment: Any) -> dict:
+        if not isinstance(segment, dict):
+            return {"value": segment}
+        # start/end are compared with a tolerance above this snapshot.
+        return {
+            key: value for key, value in segment.items()
+            if key not in _NON_RENDER_LYRIC_KEYS and key not in ("start", "end")
+        }
+
+    def sort_key(segment: Any) -> tuple[float, float, str]:
+        if not isinstance(segment, dict):
+            return (0.0, 0.0, "")
+        return (
+            float(segment.get("start") or 0),
+            float(segment.get("end") or 0),
+            str(segment.get("text") or ""),
+        )
+
+    ordered_left = sorted(left, key=sort_key)
+    ordered_right = sorted(right, key=sort_key)
+    for left_segment, right_segment in zip(ordered_left, ordered_right):
+        try:
+            left_start = float(left_segment.get("start") or 0)
+            right_start = float(right_segment.get("start") or 0)
+            left_end = float(left_segment.get("end") or 0)
+            right_end = float(right_segment.get("end") or 0)
+        except (AttributeError, TypeError, ValueError):
+            return True
+        if abs(left_start - right_start) > 1e-3 or abs(left_end - right_end) > 1e-3:
+            return True
+        if json.dumps(comparable(left_segment), sort_keys=True, ensure_ascii=False, default=str) != json.dumps(
+            comparable(right_segment), sort_keys=True, ensure_ascii=False, default=str,
+        ):
+            return True
+    return False
+
+
+def rendered_lyric_segments(db: Session, job: Job) -> list | None:
+    """Segments of the cut that is actually on screen, when we recorded one."""
+    params = job.render_params if isinstance(getattr(job, "render_params", None), dict) else {}
+    recorded = params.get("_rendered_segments_revision")
+    if recorded is None:
+        return None
+    try:
+        revision = int(recorded)
+    except (TypeError, ValueError):
+        return None
+    row = (
+        db.query(EditorVersion)
+        .filter(EditorVersion.job_id == job.job_id, EditorVersion.revision == revision)
+        .first()
+    )
+    if row is None or not isinstance(row.segments, list):
+        return None
+    return row.segments
+
+
+def lyric_rerender_needed(
+    stored_segments: Any,
+    incoming_segments: Any,
+    *,
+    rendered_segments: Any = None,
+) -> bool:
+    """Whether a lyrics edit should start a render and leave QC.
+
+    A payload that only clears review marks or rewrites line ids does not.
+    Text or timing changes do. When the last rendered cut is known, that cut
+    is the comparison: an autosave that already stored a real lyric change
+    still needs a render. Without that cut, an identical payload still renders
+    (the video may lag the editor) and only an id/flag delta is a no-op.
+    """
+    if render_relevant_lyric_changed(stored_segments, incoming_segments):
+        return True
+    if rendered_segments is not None:
+        return render_relevant_lyric_changed(rendered_segments, incoming_segments)
+    # No rendered cut on file. An identical payload still renders: the video
+    # may be behind an autosave. A payload that only rewrites ids or review
+    # flags does not.
+    return stored_segments == incoming_segments
+
+
 def get_job_for_tenant(db: Session, job_id: str, tenant_id: str) -> Job | None:
     return (
         db.query(Job)
@@ -1995,6 +2090,19 @@ def save_document(
             _prune_versions(db, document)
         db.flush()
         return document, version, False
+    if reason in {"draft", "autosave", "manual"} and not render_relevant_lyric_changed(
+        document.current_segments, normalized,
+    ):
+        # Review flags and internal line ids are durable, but they are not a
+        # new cut. Persist them without a revision, an approval reset, or a
+        # quality invalidation. Callers treat applied=False as "do not
+        # re-render and do not move the video back to QC".
+        # Do not rewrite the immutable version at this revision: its content
+        # differs only by metadata and _ensure_version rejects that mismatch.
+        document.current_segments = normalized
+        job.segments_json = normalized
+        db.flush()
+        return document, None, False
     previous_segments = [dict(item) for item in (document.current_segments or [])]
     previous_revision = int(document.revision or 0)
     from reviewer_timing_capture import timing_capture
