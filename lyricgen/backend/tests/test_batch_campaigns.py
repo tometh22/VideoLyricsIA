@@ -1832,6 +1832,52 @@ def test_final_claim_keeps_version_classification_and_change_requests(db, monkey
         )["job_id"] is None
 
 
+def test_final_claim_keeps_legacy_deliveries_the_list_still_shows_as_outdated(db, monkeypatch):
+    """A cut published before fingerprints existed is outdated once it was corrected.
+
+    The campaign list uses the overwrite timestamp for that case. Claiming the
+    next video with portal=outdated or portal=resend_review has to see it too.
+    """
+    monkeypatch.setenv("BATCH_CAMPAIGN_ENABLED", "1")
+    campaign = _campaign(db, 2)
+    user = db.query(User).first()
+    actor = {"id": user.id, "tenant_id": campaign.tenant_id, "role": "admin"}
+    items = db.query(BatchCampaignItem).filter_by(campaign_id=campaign.id).order_by(
+        BatchCampaignItem.ordinal,
+    ).all()
+    corrected = _qc_job(db, campaign, items[0], user, title="Tema corregido")
+    untouched = _qc_job(db, campaign, items[1], user, title="Tema intacto")
+    corrected.previous_versions = [{
+        "archived_at": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(),
+        "key": "old",
+    }]
+    db.commit()
+
+    from tests.test_campaign_pipeline import portal
+    import campaign_creative as creative
+
+    received = "2026-09-14 10:00:00.000000"
+    rows = [
+        (corrected.job_id, "argentina", campaign.tenant_id, 0, None, received),
+        (untouched.job_id, "argentina", campaign.tenant_id, 0, None, received),
+    ]
+    with portal(rows) as session:
+        monkeypatch.setattr(creative, "scoped_deliveries_db", session)
+        assert _claim_final(
+            campaign, actor, db, portal="outdated", x_editor_session="qc_nav_legacy1",
+        )["job_id"] == corrected.job_id
+        assert _claim_final(
+            campaign, actor, db, portal="resend_review", x_editor_session="qc_nav_legacy2",
+        )["job_id"] == corrected.job_id
+        assert _claim_final(
+            campaign, actor, db, portal="resend_ready", x_editor_session="qc_nav_legacy3",
+        )["job_id"] is None
+        assert _claim_final(
+            campaign, actor, db, portal="outdated", skip_job_id=corrected.job_id,
+            x_editor_session="qc_nav_legacy4",
+        )["job_id"] is None
+
+
 def test_final_claim_does_not_guess_when_change_requests_cannot_be_read(db, monkeypatch):
     monkeypatch.setenv("BATCH_CAMPAIGN_ENABLED", "1")
     campaign = _campaign(db, 1)

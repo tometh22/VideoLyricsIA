@@ -2483,7 +2483,55 @@ def _portal_index(db: Session, campaign: BatchCampaign, pairs):
             pending_items.add(item_id)
         if row.get("umg_portals"):
             sent_items.add(item_id)
-    return {"history": history, "pending_items": pending_items, "sent_items": sent_items}
+    return {
+        "history": history,
+        "pending_items": pending_items,
+        "sent_items": sent_items,
+        "outdated_items": _outdated_items(db, campaign, item_of, history),
+    }
+
+
+def _publication_outdated(job: Job, publication: dict) -> bool:
+    """Same freshness rule as the campaign list, including pre-fingerprint rows.
+
+    A delivery published before render fingerprints existed has an empty list.
+    Comparing fingerprints alone would call that cut current after it was
+    corrected. The list falls back to "overwritten after the portal last
+    received it".
+    """
+    fingerprints = publication.get("published_fingerprints") or []
+    if fingerprints:
+        try:
+            import delivery_freshness
+            current = delivery_freshness.render_fingerprint(job)
+        except Exception:
+            current = None
+        return bool(current and any(fingerprint != current for fingerprint in fingerprints))
+    if job.status not in ("done", "pending_review"):
+        return False
+    from change_request_workflow import latest_overwrite, timestamp
+    baseline = timestamp(publication.get("published_baseline_at"))
+    overwritten = latest_overwrite(job)
+    return bool(baseline is not None and overwritten is not None and overwritten > baseline)
+
+
+def _outdated_items(db: Session, campaign: BatchCampaign, item_of: dict, history: dict) -> set[str]:
+    published_ids = [job_id for job_id in item_of if history.get(job_id)]
+    if not published_ids:
+        return set()
+    jobs = db.query(Job).options(load_only(
+        Job.job_id, Job.status, Job.previous_versions, Job.edit_count, Job.completed_at,
+        raiseload=True,
+    )).filter(
+        Job.job_id.in_(published_ids),
+        Job.tenant_id == campaign.tenant_id,
+    ).all()
+    outdated: set[str] = set()
+    for job in jobs:
+        item_id = item_of.get(job.job_id)
+        if item_id and _publication_outdated(job, history.get(job.job_id) or {}):
+            outdated.add(item_id)
+    return outdated
 
 
 def _job_matches_portal(job: Job, item: BatchCampaignItem, portal: str, index: dict) -> bool:
@@ -2496,13 +2544,7 @@ def _job_matches_portal(job: Job, item: BatchCampaignItem, portal: str, index: d
         return item.id in index["sent_items"] or bool(own.get("umg_portals"))
     if portal == "unsent":
         return item.id not in index["sent_items"] and not own.get("umg_portals")
-    published = own.get("published_fingerprints") or []
-    try:
-        import delivery_freshness
-        current = delivery_freshness.render_fingerprint(job)
-    except Exception:
-        current = None
-    outdated = bool(published and current and any(fingerprint != current for fingerprint in published))
+    outdated = item.id in index["outdated_items"]
     if portal == "outdated":
         return outdated
     if portal == "resend_ready":
