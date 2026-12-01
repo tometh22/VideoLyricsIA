@@ -298,20 +298,18 @@ def lyric_rerender_needed(
 ) -> bool:
     """Whether a lyrics edit should start a render and leave QC.
 
-    A payload that only clears review marks or rewrites line ids does not.
-    Text or timing changes do. When the last rendered cut is known, that cut
-    is the comparison: an autosave that already stored a real lyric change
-    still needs a render. Without that cut, an identical payload still renders
-    (the video may lag the editor) and only an id/flag delta is a no-op.
+    A payload that only clears review marks or rewrites line ids does not,
+    once we know the cut on screen. Text or timing changes do. The rendered
+    revision is that evidence: an autosave that already stored a real lyric
+    change still needs a render. The first render does not record that
+    revision, so without it a metadata delta cannot prove the video already
+    shows the stored text and the render stays.
     """
     if render_relevant_lyric_changed(stored_segments, incoming_segments):
         return True
-    if rendered_segments is not None:
-        return render_relevant_lyric_changed(rendered_segments, incoming_segments)
-    # No rendered cut on file. An identical payload still renders: the video
-    # may be behind an autosave. A payload that only rewrites ids or review
-    # flags does not.
-    return stored_segments == incoming_segments
+    if rendered_segments is None:
+        return True
+    return render_relevant_lyric_changed(rendered_segments, incoming_segments)
 
 
 def get_job_for_tenant(db: Session, job_id: str, tenant_id: str) -> Job | None:
@@ -392,7 +390,12 @@ def _ensure_version(
     ).first()
     if existing:
         if existing.segments != segments:
-            raise RuntimeError("editor_version_content_mismatch")
+            # Review flags and line ids may land on the live document before
+            # the checkpoint. That is still the same cut; a later autosave or
+            # approval must not turn it into a false conflict.
+            if render_relevant_lyric_changed(existing.segments, segments):
+                raise RuntimeError("editor_version_content_mismatch")
+            existing.segments = segments
         if approved:
             existing.is_approved = True
             if existing.reason != "transcription":
@@ -408,6 +411,23 @@ def _ensure_version(
     db.add(version)
     db.flush()
     return version
+
+
+def _align_checkpoint_metadata(db: Session, document: EditorDocument, segments: list[dict]) -> None:
+    """Write ids and review flags onto the checkpoint of the current revision.
+
+    The row stays the same cut. A version whose text, timing or layout already
+    differs is left alone: that history is not this metadata save.
+    """
+    existing = db.query(EditorVersion).filter(
+        EditorVersion.job_id == document.job_id,
+        EditorVersion.revision == int(document.revision or 0),
+    ).first()
+    if existing is None or existing.segments == segments:
+        return
+    if render_relevant_lyric_changed(existing.segments, segments):
+        return
+    existing.segments = segments
 
 
 def _prune_versions(db: Session, document: EditorDocument) -> None:
@@ -2097,10 +2117,11 @@ def save_document(
         # new cut. Persist them without a revision, an approval reset, or a
         # quality invalidation. Callers treat applied=False as "do not
         # re-render and do not move the video back to QC".
-        # Do not rewrite the immutable version at this revision: its content
-        # differs only by metadata and _ensure_version rejects that mismatch.
+        # Keep the checkpoint at this revision aligned. The next autosave
+        # compares it byte for byte, and approval freezes that same row.
         document.current_segments = normalized
         job.segments_json = normalized
+        _align_checkpoint_metadata(db, document, normalized)
         db.flush()
         return document, None, False
     previous_segments = [dict(item) for item in (document.current_segments or [])]

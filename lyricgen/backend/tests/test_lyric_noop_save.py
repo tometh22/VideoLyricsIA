@@ -67,7 +67,9 @@ def test_autosaved_text_still_needs_a_render_against_the_cut_on_screen():
     on_screen = [{"start": 0, "end": 1, "text": "viejo", "_id": "1", "review": True}]
     flagged = [{**on_screen[0], "review": False, "_id": "2"}]
     assert lyric_rerender_needed(on_screen, flagged, rendered_segments=rendered) is False
-    assert lyric_rerender_needed(on_screen, flagged, rendered_segments=None) is False
+    # No recorded cut: a flag delta does not prove the video already shows
+    # this text. The first render never stores that revision.
+    assert lyric_rerender_needed(on_screen, flagged, rendered_segments=None) is True
 
 
 def test_editor_save_persists_review_flags_without_qc_or_status_change(client, monkeypatch):
@@ -190,8 +192,12 @@ def test_legacy_save_persists_flags_without_bumping_revision(client, monkeypatch
     assert job.segments_json[0]["_id"] == "new"
 
 
-def _done_job_with_render(db, user, segments, *, rendered=None, revision=0):
+def _done_job_with_render(db, user, segments, *, rendered=None, revision=0, record_render=True):
     job_id = f"ed_{uuid.uuid4().hex[:9]}"
+    render_params = (
+        {"_rendered_segments_revision": revision, "_rendered_at": "2026-01-01T00:00:00+00:00"}
+        if record_render else {}
+    )
     db.add(Job(
         job_id=job_id, user_id=user.id, tenant_id=user.tenant_id,
         artist="Test", song_title="Cut", filename="test.mp3",
@@ -199,7 +205,7 @@ def _done_job_with_render(db, user, segments, *, rendered=None, revision=0):
         bg_r2_key_cached="fake/bg.mp4",
         segments_json=segments, segments_revision=revision, edit_count=0,
         delivery_qc={"status": "COMPLETE", "schema_version": 1},
-        render_params={"_rendered_segments_revision": revision, "_rendered_at": "2026-01-01T00:00:00+00:00"},
+        render_params=render_params,
     ))
     db.flush()
     db.add(EditorDocument(
@@ -243,6 +249,73 @@ def test_lyrics_edit_skips_rerender_when_only_flags_differ_from_the_cut(client, 
     assert document.current_segments[0]["review"] is False
     assert document.revision == 0
     assert db.query(JobOutboxEvent).filter_by(job_id=job_id, event_type="edit.enqueue").count() == 0
+
+
+def test_lyrics_edit_renders_a_flag_clear_when_no_cut_was_recorded(client, monkeypatch, db):
+    import main
+    monkeypatch.setattr(main, "enqueue_edit", lambda **kwargs: "noop")
+    first, _, _job = _users_and_job("lyric_edit_unrecorded")
+    # The correction was autosaved. The first render never recorded which
+    # revision is on screen, so clearing 'revisar' must not skip the render.
+    current = [{"start": 0, "end": 2, "text": "nuevo", "_id": "saved", "review": True}]
+    job_id = _done_job_with_render(db, first, current, record_render=False, revision=1)
+    token = _token_for(first)
+    response = client.post(
+        f"/edit/{job_id}",
+        headers=auth(token),
+        json={
+            "edit_type": "lyrics",
+            "base_revision": 1,
+            "segments": [{"start": 0, "end": 2, "text": "nuevo", "_id": "fresh", "review": False}],
+        },
+    )
+    assert response.status_code == 202, response.text
+    assert response.json().get("rerender_skipped") is not True
+    job, _document = _load(job_id)
+    assert job.status == "editing"
+
+
+def test_metadata_draft_then_autosave_updates_the_checkpoint(client, monkeypatch):
+    from editor import approve_document
+    _silence_quality_dispatch(monkeypatch)
+    first, _, job_id = _users_and_job("lyric_checkpoint_align")
+    token = _token_for(first)
+    flagged = [
+        {"start": 0, "end": 1, "text": "one", "review": False, "_id": "fresh-1"},
+        {"start": 1, "end": 2, "text": "two", "review": False, "_id": "fresh-2"},
+    ]
+    draft = client.patch(
+        f"/editor/{job_id}", headers=auth(token),
+        json={"base_revision": 0, "segments": flagged, "checkpoint": "draft"},
+    )
+    assert draft.status_code == 200, draft.text
+    assert draft.json()["applied"] is False
+    assert draft.json()["revision"] == 0
+    db = SessionLocal()
+    try:
+        version = db.query(EditorVersion).filter_by(job_id=job_id, revision=0).one()
+        assert version.segments[0]["review"] is False
+        assert version.segments[0]["_id"] == "fresh-1"
+    finally:
+        db.close()
+    again = client.patch(
+        f"/editor/{job_id}", headers=auth(token),
+        json={"base_revision": 0, "segments": flagged, "checkpoint": "autosave"},
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["applied"] is False
+    assert again.json()["revision"] == 0
+    db = SessionLocal()
+    try:
+        job = db.query(Job).filter_by(job_id=job_id).one()
+        _document, approved = approve_document(db, job, first.id, editor_revision=0)
+        db.commit()
+        assert approved.revision == 0
+        assert approved.is_approved is True
+        assert approved.segments[0]["review"] is False
+        assert approved.segments[0]["_id"] == "fresh-1"
+    finally:
+        db.close()
 
 
 def test_lyrics_edit_still_renders_when_text_changed_before_the_request(client, monkeypatch, db):
