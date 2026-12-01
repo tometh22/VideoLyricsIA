@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import Listbox from "./Listbox";
 import { UploadTour, MotionStudioCoach } from "./OnboardingTour";
@@ -18,6 +18,7 @@ import { useJobBeats } from "../hooks/useJobBeats";
 import { stairRows, DegradeArt, HEART_PATH } from "./lookPreviewLayouts";
 import { canCreateArtTrack } from "../lib/artTrackAccess";
 import EditPlanSummary from "./EditPlanSummary";
+import useReviewWorkspaceSplit from "../hooks/useReviewWorkspaceSplit";
 import useBackgroundPreviewTokens, { backgroundPreviewUrl } from "../hooks/useBackgroundPreviewTokens";
 
 const REACTIVE_EFFECT_CODES = new Set([
@@ -955,6 +956,8 @@ export default function UploadZone({
     if (Array.isArray(lockedSteps) && lockedSteps.length > 0) return 6;
     return 1;
   });
+  const reviewSplit = useReviewWorkspaceSplit(wizardStep === 6 && hasReviewableContent);
+  const workspaceId = useId();
   // Step 6 es clickeable cuando hay contenido de review activo O cuando
   // estamos en modo post-render edit (lockedSteps set). Cuando no hay,
   // el cap es step 5 (los pasos 1-5 son siempre clickables).
@@ -4169,19 +4172,8 @@ export default function UploadZone({
           </p>
         </div>
       ) : (
-      /* UI F1+F2+F3 (2026-05-26): el grid se reconfigura cuando el
-         wizard llega al paso 6. En pasos 1-5 el operador está
-         configurando opciones — preview central grande tiene sentido.
-         En paso 6 está corrigiendo 60+ líneas de lyric, una actividad
-         que necesita ancho horizontal en el panel derecho. Reparto:
-
-           Pasos 1-5 (configurar):  190px sidebar + 1fr preview + 460px max derecha
-           Paso 6 (trabajar):       56px sidebar (icon-only) + 320px preview thumbnail + 1fr derecha
-
-         A 1500 px viewport en paso 6 el panel de trabajo gana +640 px
-         vs el layout original. El sidebar se reduce a iconos numerados
-         con tooltip; el preview pasa a thumbnail con compact=true
-         (oculta caption de movement/effect que ya no se está editando). */
+      /* Configuration keeps its step rail; lyric review shares the workspace
+         between a resizable monitor and editor, with navigation above. */
       (() => {
         const isStep6 = wizardStep === 6 && hasReviewableContent;
         // Lyrics review needs a readable monitor, not a thumbnail. Move the
@@ -4199,7 +4191,9 @@ export default function UploadZone({
         // lg:min-h-0 deja la grid ocupar el espacio que el flex-col
         // exterior le da. lg:overflow-hidden previene que la grid haga
         // overflow al body — el scroll vive en la columna RIGHT.
-        <div className={`wizard-workspace-grid flex flex-col lg:grid ${gridCols} ${gridGap} [.editor-focus-mode_&]:lg:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.1fr)] [.editor-focus-mode_&]:gap-4 items-start lg:items-stretch lg:h-full lg:min-h-0 lg:overflow-hidden lg:flex-1`}>
+        <div ref={reviewSplit.gridRef} data-review-split={isStep6 ? String(reviewSplit.active) : undefined}
+          style={isStep6 ? { "--review-columns": reviewSplit.columns } : undefined}
+          className={`wizard-workspace-grid flex flex-col lg:grid ${gridCols} ${gridGap} [.editor-focus-mode_&]:lg:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.1fr)] [.editor-focus-mode_&]:gap-4 items-start lg:items-stretch lg:h-full lg:min-h-0 lg:overflow-hidden lg:flex-1`}>
 
         {/* LEFT — step rail (vertical on desktop, horizontal pills on mobile).
             Paso 6 "Lyrics" se ve siempre; está deshabilitado hasta que
@@ -4208,7 +4202,7 @@ export default function UploadZone({
             Variante recorren sus cuatro pasos en orden.
 
             Keep readable labels above the two-column lyric review. */}
-        <nav className={`wizard-step-rail flex ${isStep6 ? "lg:col-span-2 lg:flex-row" : "lg:flex-col lg:sticky lg:top-4 [.editor-focus-mode_&]:hidden"} gap-1.5 lg:gap-1 overflow-x-auto lg:overflow-visible w-full lg:w-auto order-first`}>
+        <nav className={`wizard-step-rail flex ${isStep6 ? "lg:col-span-3 lg:flex-row" : "lg:flex-col lg:sticky lg:top-4 [.editor-focus-mode_&]:hidden"} gap-1.5 lg:gap-1 overflow-x-auto lg:overflow-visible w-full lg:w-auto order-first`}>
           {_displayWizardSteps.map((s, displayIndex) => {
             const isLyrics = s.id === 6;
             const lyricsDisabled = isLyrics && !hasReviewableContent;
@@ -4251,7 +4245,7 @@ export default function UploadZone({
         {/* The review monitor shares available width with the editor and
             stays alongside its scrollable controls. Fullscreen keeps the
             same monitor and audio-player portal. */}
-        <div ref={previewStageRef} tabIndex={-1} data-testid="wizard-preview-stage" className="wizard-preview-stage lg:sticky lg:top-4 space-y-2 min-w-0 w-full outline-none">
+        <div id={`${workspaceId}-preview`} ref={previewStageRef} tabIndex={-1} data-testid="wizard-preview-stage" className="wizard-preview-stage lg:sticky lg:top-4 space-y-2 min-w-0 w-full outline-none">
           {isStep6 && <div data-preview-fullscreen-controls className="flex justify-end">
             <button type="button" ref={fullscreenButtonRef} onClick={togglePreviewFullscreen}
               aria-pressed={previewFullscreen} className="rounded-lg px-3 py-2 text-xs text-white ring-1 ring-white/20 hover:bg-white/10">
@@ -4505,6 +4499,15 @@ export default function UploadZone({
           )}
         </div>
 
+        {isStep6 && <div {...reviewSplit.dividerProps}
+          aria-label={t("preview.resize_panels")}
+          aria-controls={`${workspaceId}-preview ${workspaceId}-controls`}
+          aria-valuetext={t("preview.resize_value", { percent: reviewSplit.dividerProps["aria-valuenow"] })}
+          title={t("preview.resize_hint")}
+          className="wizard-review-divider rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-brand-light">
+          <span aria-hidden="true" className="h-14 w-1 rounded-full bg-white/25" />
+        </div>}
+
         {/* RIGHT — active step controls only (revealed one step at a time).
             QA fix 2026-05-28: en lg+ este es el único scroll context del
             wizard. h-full toma el alto que el grid le asigna; overflow-y-
@@ -4523,7 +4526,7 @@ export default function UploadZone({
             Multi-escena, el modo más alto) quedaba TAPADO detrás del footer y no
             se podía scrollear por encima ("trabado", QA 2026-07-01). El padding
             reserva el espacio del CTA fijo. En mobile el outer ya tiene pb-28. */}
-        <div className="wizard-controls-panel space-y-4 min-w-0 w-full px-1.5 py-0.5 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pb-24">
+        <div id={`${workspaceId}-controls`} className="wizard-controls-panel space-y-4 min-w-0 w-full px-1.5 py-0.5 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pb-24">
           {files.length > 1 && (
             <div className="flex items-center gap-1.5 px-1">
               <span className="inline-flex items-center gap-1.5 text-[10px] text-gray-500 uppercase tracking-[0.16em]">

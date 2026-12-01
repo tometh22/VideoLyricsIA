@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixed
+- Let operators resize the review monitor and editor with a draggable or keyboard-accessible divider, remember their layout, and stack the panels on narrow screens without changing lyrics or restarting playback.
 - Keep selection controls at a stable width so selecting the first timeline line cannot move the row between double clicks.
 - Enlarge the synchronized preview by sharing the review workspace between monitor and editor, with horizontal step navigation and a fullscreen mode that keeps the same audio player and playback position.
 - Use the final-render lyric compositor, bundled fonts and real editor clock in the individual wizard’s lyric review, matching campaign review. Keep masked text and pending hydration inside the editor’s ownership; retain illustrative previews before a persisted editor job exists. The background remains a reference until generation.

@@ -951,7 +951,7 @@ body .text-gray-600 { color: #777D90; }
 /* Enlarge the existing monitor and player together; never clone audio/canvas. */
 .wizard-preview-stage:fullscreen {
   display: flex; flex-direction: column; justify-content: center;
-  align-self: auto; height: 100%; overflow: auto; padding: 24px;
+  align-self: auto; width: 100% !important; margin-inline: 0 !important; height: 100%; overflow: auto; padding: 24px;
   background: #080a12; border: 0; border-radius: 0;
 }
 .wizard-preview-stage:fullscreen [data-testid="native-lyric-preview"] {
@@ -966,3 +966,22 @@ body .text-gray-600 { color: #777D90; }
   max-width: min(100%, calc((100dvh - 180px) * 1.7778)); margin-inline: auto;
 }
 .wizard-preview-stage:fullscreen [data-preview-player] > :not([data-tour="editor-playbar"]) { display: none; }
+
+/* The splitter only changes column geometry; both editor portals stay mounted. */
+.wizard-review-divider { display: none; touch-action: none; user-select: none; cursor: col-resize; }
+.wizard-workspace-grid[data-review-split="true"] {
+  display: grid !important;
+  grid-template-columns: var(--review-columns) !important;
+  column-gap: 8px !important;
+}
+.wizard-workspace-grid[data-review-split="true"] > .wizard-review-divider {
+  display: flex; align-items: center; justify-content: center; align-self: stretch; min-height: 120px;
+}
+.wizard-review-divider:hover, .wizard-review-divider:focus-visible { background: rgba(139,92,246,.15); }
+.wizard-review-divider:hover > span, .wizard-review-divider:focus-visible > span { background: #a78bfa; }
+.wizard-workspace-grid[data-review-split="false"] { display: flex !important; }
+@media (min-width: 1024px) {
+  .wizard-workspace-grid[data-review-split="false"] { overflow-y: auto !important; }
+  .wizard-workspace-grid[data-review-split="false"] > .wizard-preview-stage:not(:fullscreen) { position: static !important; width: min(100%, 720px) !important; margin-inline: auto; }
+  .wizard-workspace-grid[data-review-split="false"] > .wizard-controls-panel { height: auto !important; overflow: visible !important; }
+}

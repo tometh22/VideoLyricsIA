@@ -6,9 +6,13 @@ The initial upload/configuration wizard still offers illustrative mood/movement 
 
 ## Readable monitor
 
-Lyric review now shares the desktop workspace between the monitor and the editor instead of capping the monitor at 260 px. Step navigation moves above the two columns. Fullscreen expands the existing monitor and player together; it preserves the audio element and playback position rather than starting another player. Selection counts and delete controls reserve stable space so selecting the first timeline line does not move the second click onto another row.
+Lyric review now shares the desktop workspace between the monitor and the editor instead of capping the monitor at 260 px. Step navigation moves above the two columns. Fullscreen expands the existing monitor and player together; it preserves the audio element and playback position rather than starting another player. The monitor/editor divider supports dragging, arrow keys (Shift for larger changes), Home/End limits and double-click reset. It keeps at least 280 px for the monitor and 400 px for the editor, remembers the chosen proportion locally, and stacks the panels below desktop width or when they cannot both fit. Pointer cancellation restores the previous layout. Fullscreen remains available when the panels are stacked. Resizing never changes the editor document or replaces the audio element.
+
+Selection counts and delete controls reserve stable space so selecting the first timeline line does not move the second click onto another row.
 
 ## Validation
+
+The flexible-panel follow-up passes 45 focused frontend checks and 26 browser scenarios covering resizing in both directions, playback/audio identity, no document saves from resizing, reload persistence, keyboard bounds/reset/cancellation, pending text preservation, native parity, timeline interactions, accessibility and responsive layout. The prior CI run exposed three raw-coordinate drag tests targeting the fixed footer after the layout changed; they now reveal and hover their actual handle before measuring its position, retaining all timing/collision assertions.
 
 - Prior parity validation: production build and 59 focused frontend checks passed.
 - The size follow-up is integrated with staging 4b25d4877 (1.1.224). Its focused frontend suites pass 94 checks. Chromium covers a monitor at least 400 px wide on a 1440 px desktop and at least 600 px on 1920 px, fullscreen playback with the same audio element and preserved position after exit, stable first-line double-click editing, live native updates and mobile overflow at 390 px. Six additional browser scenarios verify double-click/Enter, Space playback, insertion/deletion, opt-in repetition timings and resizable aligned sidebar rows; ten browser scenarios pass in total.

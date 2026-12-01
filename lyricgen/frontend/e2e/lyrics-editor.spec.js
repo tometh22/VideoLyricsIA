@@ -373,6 +373,8 @@ test.describe("lyrics editor browser contract", () => {
     const edge = block.getByTestId("timeline-edge-end");
     await expect(edge).toHaveCSS("width", "22px");
     const beforeWidth = await block.evaluate((element) => parseFloat(element.style.width));
+    await edge.evaluate(node => node.scrollIntoView({block: "center", inline: "nearest", behavior: "instant"}));
+    await edge.hover();
     const edgeBox = await edge.boundingBox();
     expect(edgeBox).not.toBeNull();
     await drag(
@@ -408,6 +410,8 @@ test.describe("lyrics editor browser contract", () => {
 
     const block = page.getByTestId("timeline-segment").first();
     const edge = block.getByTestId("timeline-edge-end");
+    await edge.evaluate(node => node.scrollIntoView({block: "center", inline: "nearest", behavior: "instant"}));
+    await edge.hover();
     const edgeBox = await edge.boundingBox();
     expect(edgeBox).not.toBeNull();
     await drag(
@@ -446,6 +450,8 @@ test.describe("lyrics editor browser contract", () => {
     await expect(endEdge).toHaveCSS("width", "22px");
 
     const beforeLeft = await block.evaluate((element) => parseFloat(element.style.left));
+    await body.evaluate(node => node.scrollIntoView({block: "center", inline: "nearest", behavior: "instant"}));
+    await body.hover();
     const bodyBox = await body.boundingBox();
     const startBox = await startEdge.boundingBox();
     const endBox = await endEdge.boundingBox();

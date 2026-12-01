@@ -11,7 +11,7 @@ test('individual wizard uses the same native preview across editor modes',async(
  await expect(preview.getByRole('img')).toHaveAttribute('aria-busy','false',{timeout:20000});await expect(preview.locator('canvas')).toBeVisible();
  await expect(page.getByTestId('native-lyric-preview')).toHaveCount(1);
  expect((await preview.boundingBox()).width).toBeGreaterThanOrEqual(400);
- await page.setViewportSize({width:1920,height:1080});expect((await preview.boundingBox()).width).toBeGreaterThanOrEqual(600);
+ await page.setViewportSize({width:1920,height:1080});await expect.poll(async()=>(await preview.boundingBox()).width).toBeGreaterThanOrEqual(600);
  await page.evaluate(()=>{window.__previewAudio=document.querySelector('audio');});
  await page.getByRole('button',{name:'Pantalla completa',exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>document.fullscreenElement?.dataset.testid)).toBe('wizard-preview-stage');
