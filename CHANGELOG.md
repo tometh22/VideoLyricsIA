@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.1.227] - 2026-12-01
 
 ### Fixed
 - Let operators resize the review monitor and editor with a draggable or keyboard-accessible divider, remember their layout, and stack the panels on narrow screens without changing lyrics or restarting playback.
