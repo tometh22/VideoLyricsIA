@@ -3,7 +3,68 @@
 ## Unreleased
 
 ### Fixed
+- Enlarge the synchronized preview by sharing the review workspace between monitor and editor, with horizontal step navigation and a fullscreen mode that keeps the same audio player and playback position.
 - Use the final-render lyric compositor, bundled fonts and real editor clock in the individual wizard’s lyric review, matching campaign review. Keep masked text and pending hydration inside the editor’s ownership; retain illustrative previews before a persisted editor job exists. The background remains a reference until generation.
+
+## [1.1.224] - 2026-11-26
+
+### Changed
+- Lyric-look title cards are 50 % larger and set the song right under the artist, laid out by the letters' real height so display faces no longer leave a line of air between them.
+
+## [1.1.223] - 2026-11-26
+
+### Changed
+- Videos without a lyric look no longer get the generic cover. The thumbnail is set as a poster in the video's own font, and the opening title card leads with the song title in capitals and the artist below it in spaced capitals, in the video's font instead of Montserrat ExtraBold. The wizard's title preview mirrors it.
+## [1.1.222] - 2026-11-26
+
+### Fixed
+- The editor's lyric preview uses the same recovered word timing as the render for word-by-word looks and karaoke, so edited lines no longer preview words late that the final video shows on time.
+- Lines whose word timing no longer spells their text (a word was changed in the editor) take their timing from the original transcription instead of an even split.
+
+## [1.1.221] - 2026-11-25
+
+### Fixed
+- Word-by-word looks and karaoke take word timing from the original transcription when an edited line has none and forced alignment cannot provide it. Words are matched to the line by text, and edited words are interpolated between their neighbours.
+
+## [1.1.220] - 2026-11-25
+
+### Fixed
+- Word-by-word looks and karaoke recover forced-alignment timing for edited lines further down the song. Lines that already had word timing no longer stall the matching, so later lines stop falling back to an even split that showed words up to 1.3 s after they were sung.
+
+## [1.1.219] - 2026-11-25
+
+### Added
+- Three word-synced lyric looks in Oswald with the key word in green Knewave: Escalera (each word typed letter by letter down a staircase, then the letters burst apart), Una por una (only the sung word, huge and centered) and Ventana (the last two sung words, the older one dimming).
+
+### Fixed
+- Look posters and the title-card preview use the look's display face and accent for the artist and its main face for the song, matching the render.
+
+## [1.1.218] - 2026-11-25
+
+### Fixed
+- Prioritize three visibly distinct comparisons, show their audio range, and let reviewers jump straight to the editable lyric when either version needs work.
+
+## [1.1.217] - 2026-11-24
+
+### Added
+- Opt-in blind A/B review for bounded, revision-matched lyric proposals. Compare both versions on the same audio and native subtitle preview, record the reviewer's choice, then apply a selected proposal explicitly.
+
+## [1.1.216] - 2026-11-24
+
+### Fixed
+- Preserve timed vocal evidence when an independent language retry returns an extreme decoder loop.
+- Prioritize caption boundaries that cross verified consecutive lines of an operator or workbook lyric reference, including partial references.
+
+## [1.1.215] - 2026-11-23
+
+### Fixed
+- In new transcriptions with `VOICE_END_TIMING_MODE` set to `observe` or `apply`, request the vocal stem once (same R2 cache key, no second Demucs run) before the rule runs, so line ends follow the voice instead of the fixed hold. If separation fails the transcription continues with the hold and the report says `stem_unavailable_after_attempt`. Costs one Demucs run (about 1-3 minutes, a few cents) only when the stem was not already cached.
+
+## [1.1.214] - 2026-11-23
+
+### Fixed
+- Keep structural lyric observations in the stored final-render review.
+- Recompute final-render QC once when background analysis updates only transcription quality during inspection. A different render, revision or operator decision still invalidates the report.
 
 ## [1.1.213] - 2026-11-23
 

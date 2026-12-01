@@ -97,6 +97,9 @@ class AssLine:
     # Per-line fill colour (#RRGGBB, "" = style colour). Used by lyric looks
     # to paint the title card's artist in the look's accent.
     color: str = ""
+    # Letter spacing in px (\\fsp). Used by the poster title card, whose
+    # artist line is set in spaced capitals under the song title.
+    spacing: float = 0.0
 
 
 # --- Style tiers (single source of truth, mirrored by pipeline) ---------
@@ -434,6 +437,10 @@ def title_card_layout(template: str, has_long_intro: bool, *,
     }
 
 
+COMPACT_TITLE_GROW = 1.5    # lyric-look card: 50 % larger
+COMPACT_TITLE_GAP = 0.55    # gap between artist and song, x the song's cap height
+
+
 def title_card_lines(
     artist: str,
     song: str,
@@ -455,6 +462,14 @@ def title_card_lines(
     # historical behaviour preserved exactly. Threaded from the wizard's
     # "Partir en 2 líneas" control via render_params.title_song_break.
     song_lines: list[str] | None = None,
+    # Poster composition (videos without a look, Tomás 26-nov): the song
+    # title leads in capitals at the large size and the artist sits under it,
+    # smaller, in spaced capitals — the same hierarchy as the poster
+    # thumbnail (thumbnail_poster). False keeps the artist-over-song card.
+    poster: bool = False,
+    # Lyric-look card (Tomás, 26-nov): a bit larger, with the song tucked
+    # right under the artist instead of floating a line away from it.
+    compact: bool = False,
 ) -> list[AssLine]:
     """Build the artist/song title-card overlay as ASS lines, mirroring the
     moviepy title card (pipeline.generate_lyric_video) so the look matches
@@ -493,8 +508,9 @@ def title_card_lines(
     # length → sizes/alignment/anchor/width/opacity. Shared with the moviepy
     # fallback via title_card_layout so the two engines stay in lockstep.
     L = title_card_layout(template, has_long_intro, size_multiplier=size_multiplier)
-    artist_size = max(L["floor_artist"], int(round(L["artist_base"] * text_scale)))
-    title_size = max(L["floor_title"], int(round(L["title_base"] * text_scale)))
+    grow = COMPACT_TITLE_GROW if compact else 1.0
+    artist_size = max(L["floor_artist"], int(round(L["artist_base"] * text_scale * grow)))
+    title_size = max(L["floor_title"], int(round(L["title_base"] * text_scale * grow)))
     alignment = L["alignment"]
     op_artist, op_song = L["op_artist"], L["op_song"]
     card_w_frac = L["card_w_frac"]
@@ -519,8 +535,18 @@ def title_card_lines(
     max_w = width * card_w_frac
 
     def _fit(text: str, base: int, font_path):
+        limit = max_w
+        if compact and font_path:
+            # fit_title_text measures with PIL at `base` em, but libass sizes
+            # \fs by the face's ascent+descent: wide display faces (Bungee)
+            # were shrunk though they fit. Convert to libass pixels.
+            try:
+                import lyric_looks as _L
+                limit = max_w / max(0.2, _L._em_per_fs(font_path))
+            except Exception:
+                limit = max_w
         return fit_title_text(
-            text, font_path, base, max_w, max(16, int(round(base * 0.62))),
+            text, font_path, base, limit, max(16, int(round(base * 0.62))),
         )
 
     # Stack the present lines and compute each one's vertical CENTER as a
@@ -570,10 +596,64 @@ def title_card_lines(
     if not stack:
         return []
 
+    spacings = [0.0] * len(stack)
+    if poster:
+        stack, spacings = [], []
+        if song_d:
+            manual = [unicodedata.normalize("NFC", (x or "").strip()).upper()
+                      for x in (song_lines or [])]
+            manual = [x for x in manual if x]
+            if len(manual) >= 2:
+                fitted, size_min = [], artist_size
+                for part in manual:
+                    part_lines, part_size = _fit(part, artist_size, lyric_font_path)
+                    fitted.extend(part_lines)
+                    size_min = min(size_min, part_size)
+                stack.append(("\n".join(fitted), size_min, lyric_font_family,
+                              True, op_artist, len(fitted)))
+            else:
+                s_lines, s_size = _fit(song_d.upper(), artist_size, lyric_font_path)
+                stack.append(("\n".join(s_lines), s_size, lyric_font_family,
+                              True, op_artist, len(s_lines)))
+            spacings.append(0.0)
+        if artist_u:
+            a_base = max(L["floor_title"], int(round(title_size * 0.72)))
+            # Leave room for the letter spacing the measurement doesn't see.
+            a_lines, a_size = fit_title_text(
+                artist_u, artist_font_path, a_base, max_w * 0.72,
+                max(14, int(round(a_base * 0.62))),
+            )
+            stack.append(("\n".join(a_lines), a_size, artist_font_family,
+                          True, op_song, len(a_lines)))
+            spacings.append(round(a_size * 0.14, 1))
+
     line_hs = [1.2 * size * nlines for _, size, _, _, _, nlines in stack]
     gap = 8.0
+    ink = None
+    if compact and len(stack) == 2:
+        # Lay the rows out by the letters' real height, not the font's line
+        # box: display faces (Bungee, Metal Mania…) carry so much air that
+        # the song floated a whole line away from the artist.
+        try:
+            import lyric_looks as _L
+            # The stack is artist→song, or song→artist when poster=True.
+            paths = ([lyric_font_path, artist_font_path] if poster
+                     else [artist_font_path, lyric_font_path])
+            if all(paths):
+                ink = []
+                for (_t, size, _f, _b, _o, nlines), path in zip(stack, paths):
+                    cap = _L.cap_per_fs(path) * size
+                    asc = _L._asc_ratio(path) * size
+                    ink.append((cap * nlines + 0.45 * size * (nlines - 1), cap, asc, size))
+        except Exception:  # metrics unavailable → historical spacing
+            ink = None
     total_h = sum(line_hs) + gap * (len(stack) - 1)
 
+    if ink is not None:
+        # Gap scales with the smaller (second) row's cap height.
+        gap = COMPACT_TITLE_GAP * ink[1][1]
+        line_hs = [h for h, _c, _a, _s in ink]
+        total_h = sum(line_hs) + gap
     anchor = L["anchor"]
     if anchor == "center":
         top = (height - total_h) / 2.0
@@ -590,8 +670,13 @@ def title_card_lines(
     cursor = top
     fade_in_ms = int(round(fade_in * 1000))
     fade_out_ms = int(round(fade_out * 1000))
-    for (txt, size, fam, bold, opacity, _nlines), lh in zip(stack, line_hs):
+    for i_row, ((txt, size, fam, bold, opacity, _nlines), lh, spacing) in enumerate(zip(stack, line_hs, spacings)):
         center_y = cursor + lh / 2.0
+        if ink is not None:
+            # \an5 centres the line box; shift it so the letters' ink is
+            # centred on center_y (same as lyric_looks._cap_center).
+            _h, cap, asc, fsz = ink[i_row]
+            center_y += (cap + (fsz - asc) - asc) / 2.0
         lines.append(AssLine(
             text=txt,
             start_s=START_T,
@@ -604,6 +689,7 @@ def title_card_lines(
             bold=bold,
             alignment=alignment,
             primary_alpha=_opacity_to_alpha(opacity),
+            spacing=spacing,
         ))
         cursor += lh + gap
     return lines
@@ -697,8 +783,12 @@ def _word_timings(
     karaoke / word_reveal working on every song with a smooth, believable
     sweep instead of falling back to a different template.
 
-    Returns [] for empty lines or aligned words wholly outside the line's
-    window: known late/early audio must not be invented at the line start."""
+    Returns [] for empty lines, or when EVERY aligned word sits wholly
+    outside the line window: that clock belongs somewhere else (the line
+    was moved) and must not be invented at the line start. A mix — some
+    words inside, some outside or zero-length — is a broken alignment,
+    not a foreign clock, so it falls through to synthesis and the lyric
+    still paints across its own window."""
     tokens = [t for t in (display or "").split() if t]
     if not tokens:
         return []
@@ -709,6 +799,7 @@ def _word_timings(
     if isinstance(raw_words, list) and len(raw_words) == len(tokens):
         cand = []
         ok = True
+        any_outside = False
         for tok, rw in zip(tokens, raw_words):
             if not isinstance(rw, dict) or "start" not in rw or "end" not in rw:
                 ok = False
@@ -731,12 +822,10 @@ def _word_timings(
             ws = max(seg_start, raw_start)
             we = min(seg_end, raw_end)
             if we <= ws:
-                # Valid absolute alignment outside this window is different
-                # from missing/malformed metadata. Keep the established
-                # conservative behavior instead of synthesizing early words.
-                return []
+                any_outside = True
+                continue
             cand.append({"word": tok, "start": ws, "end": we})
-        if ok:
+        if ok and cand and not any_outside:
             # enforce monotonic non-overlap
             for i in range(1, len(cand)):
                 if cand[i]["start"] < cand[i - 1]["end"]:
@@ -746,6 +835,9 @@ def _word_timings(
                     break
             if ok:
                 return cand
+        if ok and not cand:
+            # Every aligned word sits wholly outside this window.
+            return []
 
     # --- Synthesize: split the window proportional to token length ---------
     weights = [len(t) + 1 for t in tokens]  # +1 so 1-char words still get time
@@ -1054,6 +1146,8 @@ def build_ass(
             overrides += f"\\an{int(ln.alignment)}"
         if ln.primary_alpha:
             overrides += f"\\1a&H{int(ln.primary_alpha):02X}&"
+        if ln.spacing:
+            overrides += f"\\fsp{_fmt_num(ln.spacing)}"
         if ln.rot:
             # CSS clockwise → ASS \frz is counter-clockwise-positive.
             overrides += f"\\frz{_fmt_num(-ln.rot)}"

@@ -82,6 +82,21 @@ def test_recipe_variant_font_and_palette_reach_the_poster():
     assert greens < greens_b
 
 
+@pytest.mark.parametrize("look_id", ["perspectiva", "escalera"])
+def test_stacked_poster_uses_both_look_faces_for_single_word_titles(look_id):
+    custom = {"font_main": "oswald", "font_key": "knewave", "accent": "#77ED59"}
+    look = runtime.resolve_for_render(look_id, {**OPTS, **(custom if look_id == "perspectiva" else {})})
+    layer, style, layout = tp.text_layer(look, artist="Los Enanitos Verdes", title="Amigos")
+    assert layout == "stack"
+    assert os.path.basename(style.artist_font) == "Knewave-Regular.ttf"
+    assert os.path.basename(style.title_font) == "Oswald-Bold.ttf"
+    assert style.artist_color == (119, 237, 89)
+    assert any(90 < r < 150 and g > 200 and 65 < b < 115 and a > 180 for r, g, b, a in layer.getdata())
+    override = tp.style_for(look, artist_font_path=looks.font_path(look))
+    assert override.artist_font == looks.font_path(look)
+    assert override.artist_color == override.ink
+
+
 @pytest.mark.parametrize('look_id', looks.LOOKS)
 @pytest.mark.parametrize('artist,title,lines', [
     (LONG_ARTIST, LONG_TITLE, None),
@@ -158,15 +173,26 @@ def test_generate_thumbnail_uses_the_poster_for_looks(tmp_path, monkeypatch):
     assert sorted(os.listdir(tmp_path)) == ['bg.png', 'thumbnail.jpg']
 
 
-def test_no_look_keeps_the_title_card(tmp_path, monkeypatch):
+def test_no_look_gets_the_poster_in_the_video_font(tmp_path, monkeypatch):
+    # Tomás, 26-nov: never the generic card — a video without a look gets the
+    # same poster composition, set in its own font. The kill switch still
+    # falls back to the libass title card.
     bg = tmp_path / 'bg.png'
     Image.new('RGB', (320, 180)).save(bg)
-    calls = []
+    calls, looks = [], []
+    real_compose = tp.compose
     monkeypatch.setattr(pipeline, 'run_checked', _fake_render(calls))
-    monkeypatch.setattr(tp, 'compose', lambda *a, **k: pytest.fail('poster without a look'))
+    monkeypatch.setattr(tp, 'compose', lambda bg_img, look, **k: (looks.append(look), real_compose(bg_img, look, **k))[1])
+    oswald = os.path.join(pipeline._FONTS_DIR, 'Oswald-Bold.ttf')
     pipeline.generate_thumbnail('Artista', 'track.mp3', str(tmp_path), bg_source=str(bg),
-                                song_title='Canción',
-                                font=os.path.join(pipeline._FONTS_DIR, 'Oswald-Bold.ttf'))
+                                song_title='Canción', font=oswald)
+    assert calls == ['thumbnail-background', 'thumbnail-poster-background']
+    assert looks[0].id == pipeline.CLASSIC_TITLE_LOOK_ID and looks[0].font_file == 'Oswald-Bold.ttf'
+
+    calls.clear()
+    monkeypatch.setenv('THUMBNAIL_LOOK_POSTER', '0')
+    pipeline.generate_thumbnail('Artista', 'track.mp3', str(tmp_path), bg_source=str(bg),
+                                song_title='Canción', font=oswald)
     assert calls == ['thumbnail-background', 'thumbnail-title-card']
 
 

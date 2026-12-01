@@ -4,12 +4,8 @@ import { FONT_BY_CODE, applyCase } from "./fontCatalog";
 /**
  * Live, faithful preview of the intro title card (artist over song) as it
  * will render in the lyric video. Mirrors the backend `title_card_lines`
- * layout AND fonts:
- *   - artist: Montserrat ExtraBold (weight 800), UPPERCASE — hardcoded in the
- *     backend at pipeline.py (Montserrat-ExtraBold.ttf).
- *   - song:   the operator's chosen lyric font, resolved through the SAME
- *     shared catalog (fontCatalog.FONT_BY_CODE) the WizardLivePreview uses, so
- *     what the operator sees here matches what the worker burns via libass.
+ * layout and fonts. With a lyric look, the artist uses the display face
+ * and the song uses the main face. Either line can be overridden.
  *
  * It also mirrors the backend's "shrink, then wrap" fitting
  * (ass_render.fit_title_text): measure the real text at the base size, shrink
@@ -50,7 +46,7 @@ function nfc(s) {
  * span gives the natural single-line width at the base size; everything else
  * is derived from that one measurement (width scales ~linearly with size).
  */
-function FitLine({ text, baseSize, maxWidth, fontFamily, weight, color, opacity }) {
+function FitLine({ text, baseSize, maxWidth, fontFamily, weight, color, opacity, letterSpacing = "-0.01em" }) {
   const measureRef = useRef(null);
   const [{ size, wrap }, setFit] = useState({ size: baseSize, wrap: false });
 
@@ -68,7 +64,7 @@ function FitLine({ text, baseSize, maxWidth, fontFamily, weight, color, opacity 
       const fit = (maxWidth * baseSize) / natural;
       setFit(fit >= minSize ? { size: fit, wrap: false } : { size: minSize, wrap: true });
     }
-  }, [text, baseSize, maxWidth, fontFamily, weight]);
+  }, [text, baseSize, maxWidth, fontFamily, weight, letterSpacing]);
 
   if (!text) return null;
 
@@ -76,7 +72,7 @@ function FitLine({ text, baseSize, maxWidth, fontFamily, weight, color, opacity 
     fontFamily,
     fontWeight: weight,
     lineHeight: 1.05,
-    letterSpacing: "-0.01em",
+    letterSpacing,
     color,
     opacity,
     // Mirror the libass black outline so legibility reads like the render.
@@ -120,12 +116,15 @@ export default function TitleCardPreview({
   artist = "",
   song = "",
   font = "",            // song font fallback (the lyric font, backward-compat)
+  lookArtistFont = null,
+  lookSongFont = null,
+  lookArtistColor = "#FFFFFF",
   textCase = "upper",
   // Full Rotor v1 controls. Defaults reproduce the historical hero look.
   template = "auto",
   titleSize = 1.0,
-  artistFont = "",      // "" → Montserrat ExtraBold (backend default)
-  songFont = "",        // "" → falls back to `font` (the lyric font)
+  artistFont = "",
+  songFont = "",
   // UI v1.1 (2026-05-30): explicit line break for the song. When the operator
   // chose to split the title manually, songLines holds the 2 lines exactly as
   // they will be rendered (no auto-wrap). null/undefined or single entry =>
@@ -140,6 +139,10 @@ export default function TitleCardPreview({
   // null/undefined = intro length not known yet (transcription still running);
   // we assume the centered hero and the preview auto-corrects once it arrives.
   firstLyricStart = null,
+  // Video without a lyric look (ass_render.title_card_lines poster=True):
+  // the song leads in capitals and the artist sits under it in spaced caps,
+  // both in the video's own font — never the generic Montserrat card.
+  poster = false,
   label,
 }) {
   const boxRef = useRef(null);
@@ -173,17 +176,15 @@ export default function TitleCardPreview({
     : null;
   const useManualSplit = !!(manualSongLines && manualSongLines.length >= 2);
 
-  // Per-element fonts: artist → chosen font or Montserrat ExtraBold (800);
-  // song → chosen font or the lyric font (`font`). Mirrors the backend's
-  // _render_lyrics_ass resolution.
-  const artistResolved = FONT_BY_CODE[artistFont];
+  const artistResolved = (artistFont && FONT_BY_CODE[artistFont]) || lookArtistFont
+    || (poster ? ((songFont && FONT_BY_CODE[songFont]) || FONT_BY_CODE[font]) : null);
   const artistFamily = artistResolved?.css || ARTIST_FONT;
   const artistWeight = artistResolved?.weight || 800;
   // FONT_BY_CODE[""] is a real (truthy) entry with css:undefined, so guard on
   // the code being non-empty before using it; otherwise fall back to `font`
   // (the lyric font), then to the catalog default.
   const songResolved =
-    (songFont && FONT_BY_CODE[songFont]) || FONT_BY_CODE[font] || FONT_BY_CODE[""];
+    (songFont && FONT_BY_CODE[songFont]) || lookSongFont || FONT_BY_CODE[font] || FONT_BY_CODE[""];
   const songFamily = songResolved.css || ARTIST_FONT;
   const songWeight = songResolved.weight || 700;
 
@@ -239,7 +240,33 @@ export default function TitleCardPreview({
             paddingBottom: L.padB || 0,
           }}
         >
-          {boxW > 0 && (
+          {boxW > 0 && poster && (
+            <>
+              {(useManualSplit ? manualSongLines.slice(0, 2) : [songD]).map((line, i) => (
+                <FitLine
+                  key={i}
+                  text={line.toUpperCase()}
+                  baseSize={boxW * (L.artist / 1920) * sizeN}
+                  maxWidth={maxWidth}
+                  fontFamily={songFamily}
+                  weight={songWeight}
+                  color="#FFFFFF"
+                  opacity={0.97}
+                />
+              ))}
+              <FitLine
+                text={artistU}
+                baseSize={boxW * ((L.song * 0.72) / 1920) * sizeN}
+                maxWidth={maxWidth * 0.72}
+                fontFamily={artistFamily}
+                weight={artistWeight}
+                color="#FFFFFF"
+                opacity={0.85}
+                letterSpacing="0.14em"
+              />
+            </>
+          )}
+          {boxW > 0 && !poster && (
             <>
               <FitLine
                 text={artistU}
@@ -247,7 +274,7 @@ export default function TitleCardPreview({
                 maxWidth={maxWidth}
                 fontFamily={artistFamily}
                 weight={artistWeight}
-                color="#FFFFFF"
+                color={artistFont && FONT_BY_CODE[artistFont] ? "#FFFFFF" : lookArtistColor}
                 opacity={0.97}
               />
               {useManualSplit ? (

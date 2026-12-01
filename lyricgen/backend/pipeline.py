@@ -2457,6 +2457,7 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
                     or _looks.needs_word_timings(lyric_look)):
                 import karaoke_align
                 _enriched = karaoke_align.enrich_segments_with_word_timings(segments, mp3_path)
+                _enriched = _recover_words_from_editor_original(job_id, _enriched)
                 if _enriched is not segments:
                     segments = _enriched
                     update_job(job_id, segments_json=segments)
@@ -2683,7 +2684,7 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
             from delivery_qc_runtime import run_delivery_qc_for_job
             _delivery_qc_report = run_delivery_qc_for_job(
                 job_id, os.path.join(job_dir, "lyric_video.mp4"),
-                segments=segments,
+                segments=segments, retry_quality_change=True,
             )
             if _delivery_qc_report:
                 logger.info(
@@ -18946,6 +18947,30 @@ def _look_beats(look, audio_path: str, offset: float = 0.0) -> list[float]:
     return [b - offset for b in found[1] if b - offset >= 0]
 
 
+def _recover_words_from_editor_original(job_id: str, segments: list[dict]) -> list[dict]:
+    """Second source of word timing for word-timed renders: lines that are
+    still wordless after forced alignment (edited in the editor, or the hosted
+    aligner failed) take the words of the editor's ORIGINAL transcription.
+    Returns `segments` unchanged on any problem."""
+    if not job_id or not segments:
+        return segments
+    try:
+        from database import SessionLocal, EditorDocument
+        _db = SessionLocal()
+        try:
+            _doc = (_db.query(EditorDocument)
+                    .filter(EditorDocument.job_id == job_id).first())
+            reference = list(_doc.original_segments or []) if _doc is not None else []
+        finally:
+            _db.close()
+    except Exception as exc:  # noqa: BLE001 — accessory, never fatal
+        logger.warning("[KARAOKE] job=%s original transcription unavailable (%s)",
+                       job_id, exc)
+        return segments
+    import karaoke_align
+    return karaoke_align.recover_words_from_reference(segments, reference)
+
+
 def _render_lyrics_ass(
     bg_video_path: str,
     mp3_path: str,
@@ -19072,6 +19097,10 @@ def _render_lyrics_ass(
         _look_artist_font = ""
         if look is not None and not (lyric_look_opts or {}).get("legacy"):
             _look_artist_font = os.path.join(_FONTS_DIR, look.key_font or look.font_file)
+        elif look is None:
+            # No look: the artist speaks the video's own font too, never the
+            # generic Montserrat card (Tomás, 26-nov).
+            _look_artist_font = font_path or ""
         title_artist_path = (_resolve_font(title_artist_font)
                              or _look_artist_font or extrabold_font)
         title_song_path = _resolve_font(title_song_font) or font_path
@@ -19109,6 +19138,12 @@ def _render_lyrics_ass(
             # title_card_lines uses those lines as-is, fitting each one
             # individually.
             song_lines=(title_song_break.split("\n") if title_song_break else None),
+            # No look: the poster hierarchy (song leads, artist in spaced
+            # caps), like the thumbnail — never the generic card.
+            # Song first, artist under it — the way lyric-video covers are set
+            # (Tomás, 26-nov, after comparing references), with or without a look.
+            poster=True,
+            compact=look is not None,
         )
         from lyric_overlay import compose_lyric_overlay
         ass_doc = compose_lyric_overlay(
@@ -20941,6 +20976,26 @@ def _thumbnail_poster_enabled() -> bool:
         "0", "false", "no", "off")
 
 
+CLASSIC_TITLE_LOOK_ID = "clasico"
+
+
+def _classic_title_look(font_path: str | None):
+    """A neutral look built from a no-look video's own font, so its cover is
+    set like the look covers (poster thumbnail, artist in the same face)
+    instead of the generic Montserrat card. None when the font isn't one of
+    the bundled files the poster can load."""
+    import lyric_looks as _looks
+    if not font_path or not os.path.isfile(font_path):
+        return None
+    if os.path.dirname(os.path.abspath(font_path)) != os.path.abspath(_FONTS_DIR):
+        return None
+    return _looks.Look(
+        id=CLASSIC_TITLE_LOOK_ID, font_file=os.path.basename(font_path),
+        layout="line", motion="fade", primary="#FFFFFF",
+        outline=2.5, shadow=3.0,
+    )
+
+
 def _render_look_poster_thumbnail(
     look, *, artist: str, song: str, song_lines: list[str] | None,
     song_font_path: str | None, artist_font_path: str | None,
@@ -20977,7 +21032,8 @@ def _render_look_poster_thumbnail(
                 ass_basename="thumbnail.ass", font_dir=font_dir,
                 width=width, height=height, effect=effect, style=style,
                 custom_colors=custom_colors, fx_input_index=1,
-                grade_override=look.grade,
+                # The classic (no-look) poster keeps the video's own style grade.
+                grade_override=(None if look.id == CLASSIC_TITLE_LOOK_ID else look.grade),
                 rhythm=_fx.detect_effect_rhythm(effect, mp3_path),
             )
             filters = (["-filter_complex", vf, "-map", "[out]"] if complex_filter
@@ -21057,6 +21113,8 @@ def generate_thumbnail(
     look_artist_path = ""
     if look is not None and not (lyric_look_opts or {}).get("legacy"):
         look_artist_path = os.path.join(_FONTS_DIR, look.key_font or look.font_file)
+    elif look is None:
+        look_artist_path = font_path
     artist_path = _resolve_font(title_artist_font) or look_artist_path or extrabold
     song_path = _resolve_font(title_song_font) or font_path
     if look is not None and _thumbnail_poster_enabled():
@@ -21079,6 +21137,27 @@ def generate_thumbnail(
         except Exception as poster_err:
             logger.warning("[THUMB] poster thumbnail failed (look=%s), using the "
                            "title card: %s", lyric_look, poster_err)
+    classic = (_classic_title_look(song_path)
+               if look is None and _thumbnail_poster_enabled() else None)
+    if classic is not None:
+        # No look: the same poster composition, in the video's own font
+        # (Tomás, 26-nov: the cover never uses the generic typography).
+        try:
+            return _render_look_poster_thumbnail(
+                classic, artist=artist,
+                song=_resolve_title_song(song_title, mp3_path, artist),
+                song_lines=(title_song_break.split("\n") if title_song_break else None),
+                song_font_path=_resolve_font(title_song_font),
+                artist_font_path=_resolve_font(title_artist_font),
+                primary_override=lyric_color or "",
+                bg_source=bg_source, mp3_path=mp3_path, job_dir=job_dir,
+                effect=effect, style=style, custom_colors=custom_colors,
+            )
+        except FileNotFoundError:
+            raise
+        except Exception as poster_err:
+            logger.warning("[THUMB] classic poster thumbnail failed, using the "
+                           "title card: %s", poster_err)
     artist_family, _ = _ass.font_family(artist_path)
     song_family, bold = _ass.font_family(song_path)
     lines = _ass.thumbnail_title_card_lines(
@@ -22320,6 +22399,7 @@ def run_edit_pipeline(
                 or _looks.needs_word_timings(lyric_look)):
             import karaoke_align
             _enriched = karaoke_align.enrich_segments_with_word_timings(segments, mp3_path)
+            _enriched = _recover_words_from_editor_original(job_id, _enriched)
             if _enriched is not segments:
                 segments = _enriched
                 update_job(job_id, segments_json=segments)
@@ -22476,7 +22556,7 @@ def run_edit_pipeline(
             from delivery_qc_runtime import run_delivery_qc_for_job
             _delivery_qc_report = run_delivery_qc_for_job(
                 job_id, os.path.join(job_dir, "lyric_video.mp4"),
-                segments=segments,
+                segments=segments, retry_quality_change=True,
             )
             if _delivery_qc_report:
                 logger.info(

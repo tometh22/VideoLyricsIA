@@ -1257,8 +1257,8 @@ export default function LyricsEditor({
   }
   const telemetryFailureReportedRef = useRef(false);
   const trackEditorEvent = useCallback((name, properties = {}, { keepalive = false, sessionId = editorSessionIdRef.current } = {}) => {
-    if (!editorRequest || !transcribeJobId) return;
-    editorRequest("/analytics/events", {
+    if (!editorRequest || !transcribeJobId) return Promise.resolve(false);
+    return editorRequest("/analytics/events", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       ...(keepalive ? { keepalive: true } : {}),
@@ -1275,12 +1275,15 @@ export default function LyricsEditor({
       if (!response.ok || receipt.accepted !== 1 || receipt.rejected !== 0) {
         throw new Error("editor_telemetry_not_accepted");
       }
+      return true;
     }).catch(() => {
       // Once per mounted editor, with no event payload/lyrics in diagnostics.
       // Analytics failure must never interrupt playback or human editing.
-      if (telemetryFailureReportedRef.current) return;
-      telemetryFailureReportedRef.current = true;
-      captureHandledError(new Error("editor_telemetry_not_accepted"), { event_name: name });
+      if (!telemetryFailureReportedRef.current) {
+        telemetryFailureReportedRef.current = true;
+        captureHandledError(new Error("editor_telemetry_not_accepted"), { event_name: name });
+      }
+      return false;
     });
   }, [editorRequest, transcribeJobId]);
   const shownOperatorProposalRef = useRef("");
@@ -4421,6 +4424,26 @@ export default function LyricsEditor({
   )), [maskedCandidateSegmentIds, sanitizedEdited, t]);
 
   const selectedPreviewSegment = previewSegments.find(segment => segment._id === focusedSegId) || previewSegments[0];
+  const nativePreviewSettings = {
+    ...buildResolveBody({ look: selectedLook,
+      genre: variantValues.lyricGenre, variant: variantValues.lyricVariant,
+      fontMain: variantValues.lyricFontMain, fontKey: variantValues.lyricFontKey,
+      color: variantValues.lyricColor, altColor: variantValues.lyricAltColor,
+      accentColor: variantValues.lyricAccentColor }),
+    font: selectedFont, text_case: selectedCase, text_contrast: selectedContrast,
+    font_scale: fontScale, lyrics_animation: selectedAnimation, line_transition: selectedLineTransition,
+  };
+  const comparisonSource = durableEditor.document?.quality_proposal && editorRequest && transcribeJobId
+    && !isDirty && audioUrl
+    && new URLSearchParams(window.location.search).get("timing_ab") === "1"
+    ? {
+      segments: durableEditor.document.segments, duration, jobId: transcribeJobId, audioUrl,
+      backgroundUrl: previewBgUrl, settings: nativePreviewSettings, request: editorRequest,
+      canStart: audioMetadataReady && !audioError,
+      onOpen: stopGuidedPlayback,
+      onDecision: (properties) => trackEditorEvent("editor_timing_ab_decided", properties, { keepalive: true }),
+    }
+    : undefined;
 
   // Render from the editor's masked live snapshot and clock, including when
   // the wizard hosts the preview in a separate column. Never use raw App rows.
@@ -4430,30 +4453,27 @@ export default function LyricsEditor({
       currentTime={isPlaying ? currentTime : (selectedPreviewSegment ? selectedPreviewSegment.start + Math.min(0.5, (selectedPreviewSegment.end - selectedPreviewSegment.start) / 2) : currentTime)}
       isPlaying={isPlaying} backgroundUrl={previewBgUrl || null}
       jobId={transcribeJobId} request={editorRequest}
-      settings={{ ...buildResolveBody({ look: selectedLook,
-        genre: variantValues.lyricGenre, variant: variantValues.lyricVariant,
-        fontMain: variantValues.lyricFontMain, fontKey: variantValues.lyricFontKey,
-        color: variantValues.lyricColor, altColor: variantValues.lyricAltColor,
-        accentColor: variantValues.lyricAccentColor }),
-        font: selectedFont, text_case: selectedCase, text_contrast: selectedContrast,
-        font_scale: fontScale, lyrics_animation: selectedAnimation, line_transition: selectedLineTransition,
-      }}
+      settings={nativePreviewSettings}
       onFontResolved={(code) => { if (!selectedFont) { setSelectedFont(code); onFontChange?.(code); } }}
     />
   ) : null;
 
-  const jumpToUnsafeWindow = useCallback((qualityWindow) => {
+  const jumpToUnsafeWindow = useCallback((qualityWindow, { openEditor = false } = {}) => {
     if (!qualityWindow) return;
     setTimingWorkspaceMode("timeline");
     seekTo(qualityWindow.start, false);
     const overlapping = sanitizedEdited.find(
-      (segment) => segment.end >= qualityWindow.start && segment.start <= qualityWindow.end,
+      (segment) => segment.end > qualityWindow.start && segment.start < qualityWindow.end,
     );
     const nearest = overlapping || sanitizedEdited.reduce((best, segment) => (
       !best || Math.abs(segment.start - qualityWindow.start) < Math.abs(best.start - qualityWindow.start)
         ? segment : best
     ), null);
     if (nearest) {
+      if (openEditor) {
+        setSyncMode(false);
+        setViewMode(qualityWindow.suggestion_type === "timing" ? "advanced" : "basic");
+      }
       setFocusedSegId(nearest._id);
       setFlashReviewId(nearest._id);
       window.setTimeout(
@@ -4461,7 +4481,11 @@ export default function LyricsEditor({
         1200,
       );
       window.setTimeout(
-        () => rowRefs.current[nearest._id]?.scrollIntoView?.({ behavior: "smooth", block: "center" }),
+        () => {
+          const row = rowRefs.current[nearest._id];
+          row?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+          if (openEditor) row?.querySelector('input[type="text"], textarea')?.focus({ preventScroll: true });
+        },
         0,
       );
     }
@@ -5700,6 +5724,9 @@ export default function LyricsEditor({
             onObserve={observeQualityProposal}
             onRejectWindow={rejectQualityProposalWindow}
             onReviewTelemetry={(properties) => trackEditorEvent("editor_reviewer_candidate", properties)}
+            comparisonSource={comparisonSource && {
+              ...comparisonSource, onEdit: (window) => jumpToUnsafeWindow(window, { openEditor: true }),
+            }}
             applying={qualityProposalBusy.applying}
             dismissing={qualityProposalBusy.dismissing}
             observing={qualityProposalBusy.observing}
