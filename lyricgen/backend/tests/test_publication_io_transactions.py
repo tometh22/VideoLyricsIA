@@ -41,6 +41,53 @@ def test_large_publication_copy_has_no_transaction_or_event_loop(
     assert calls == [approved_job.job_id]
 
 
+def test_successful_publish_keeps_the_new_snapshot_copies(
+        client, admin_token, approved_job, all_r2_files_present, monkeypatch):
+    import storage
+    fresh = "ef" * 16
+    thumbnail = f"t/j/thumbnail.jpg.published-{fresh}"
+    deleted = []
+    monkeypatch.setattr(storage, "delete_object", lambda key: deleted.append(key))
+    monkeypatch.setattr(
+        "delivery_snapshots.copy_snapshot",
+        lambda tenant, job_id, types: {"thumbnail": thumbnail, "video": f"t/j/lyric_video.mp4.published-{fresh}"},
+    )
+    response = client.post(
+        "/admin/deliveries/from-job/" + approved_job.job_id,
+        headers=auth(admin_token), json={},
+    )
+    assert response.status_code == 200, response.text
+    assert deleted == []
+
+
+def test_failed_publish_drops_only_the_new_snapshot_copies(
+        client, admin_token, approved_job, all_r2_files_present, tracked_sessions, monkeypatch, db):
+    import storage
+    jid = approved_job.job_id
+    fresh = "cd" * 16
+    thumbnail = f"t/j/thumbnail.jpg.published-{fresh}"
+    video = f"t/j/lyric_video.mp4.published-{fresh}"
+    already_published = "t/j/thumbnail.jpg.published-" + ("ab" * 16)
+    deleted = []
+    monkeypatch.setattr(storage, "delete_object", lambda key: deleted.append(key))
+
+    def copy(tenant, job_id, types):
+        with SessionLocal() as other:
+            job = other.query(Job).filter_by(job_id=job_id).one()
+            job.segments_revision = int(job.segments_revision or 0) + 1
+            other.commit()
+        return {"thumbnail": thumbnail, "video": video}
+
+    monkeypatch.setattr("delivery_snapshots.copy_snapshot", copy)
+    response = client.post("/admin/deliveries/from-job/" + jid,
+                           headers=auth(admin_token), json={})
+    assert response.status_code == 409, response.text
+    assert db.query(Delivery).filter_by(job_id=jid).count() == 0
+    assert deleted == [thumbnail, video]
+    assert already_published not in deleted
+    assert "t/j/thumbnail.jpg" not in deleted
+
+
 def test_edit_during_copy_cannot_publish_stale_cut(
         client, admin_token, approved_job, all_r2_files_present, tracked_sessions, monkeypatch, db):
     jid = approved_job.job_id

@@ -9,10 +9,18 @@ Two modes, chosen by ``PUBLISH_LATEST_POINTER``:
   portal serves the job's current render directly, so the newest cut is always
   what the client downloads and a publication is a few database writes.
 """
+import logging
 import os
+import re
 from uuid import uuid4
 
 import storage
+
+logger = logging.getLogger(__name__)
+
+# copy_snapshot mints `{working-key}.published-<32 hex>`. Anything else is a
+# working file or a pointer we did not create in this attempt.
+_FRESH_SNAPSHOT_KEY = re.compile(r"\.published-[0-9a-f]{32}$")
 
 PRORES_TYPES = frozenset({'umg_master', 'umg_short'})
 
@@ -100,6 +108,29 @@ def portal_key(delivery, file_type, *, for_client=False):
     return working_key(delivery.tenant_snapshot, delivery.job_id, file_type)
 
 
+def discard_unpublished_copies(keys) -> None:
+    """Delete snapshot copies from a publication that never committed.
+
+    Only keys minted by this attempt (``.published-<uuid>``) are eligible.
+    Working files and any snapshot that was already published stay in the
+    bucket. A delete failure is logged and does not replace the caller's error.
+    """
+    if isinstance(keys, dict):
+        keys = keys.values()
+    pending = []
+    for key in keys or []:
+        if isinstance(key, str) and _FRESH_SNAPSHOT_KEY.search(key) and key not in pending:
+            pending.append(key)
+    for key in pending:
+        try:
+            storage.delete_object(key)
+        except Exception:
+            logger.warning(
+                "No se pudo descartar la copia de publicación no referenciada %s",
+                key, exc_info=True,
+            )
+
+
 def copy_snapshot(tenant, job_id, file_types, *, allow_missing=False):
     """Copy a stable observed source set; never return a partial verified set.
 
@@ -112,44 +143,53 @@ def copy_snapshot(tenant, job_id, file_types, *, allow_missing=False):
     result = {}
     sources = {}
     absent_sources = []
-    # Capture ALL identities before any copy, so a late missing/unknown source
-    # does not start an expensive partially usable publication.
-    for file_type in dict.fromkeys(file_types):
-        if file_type not in FILENAMES:
-            continue
-        source = working_key(tenant, job_id, file_type)
-        identity = storage.object_identity(source)
-        if identity.get('status') == 'missing' and allow_missing:
-            absent_sources.append(source)
-            continue
-        if identity.get('status') != 'exists':
-            raise RuntimeError('No se pudo verificar la versión publicada.')
-        sources[file_type] = (source, identity)
-    for file_type, (source, identity) in sources.items():
-        target = f'{source}.published-{snapshot}'
-        if not storage.copy_object(source, target, expected_etag=identity['etag']):
-            raise RuntimeError('No se pudo conservar la versión publicada. No se actualizaron los entregables.')
-        destination = storage.object_identity(target)
-        if destination.get('status') != 'exists' or destination.get('size') != identity['size']:
-            raise RuntimeError('No se pudo verificar la copia publicada. No se actualizaron los entregables.')
-        result[file_type] = target
-    # A source may change after its own copy while another large master copies.
-    # Recheck the full set after all copies, before returning publishable keys.
-    for source, identity in sources.values():
-        if storage.object_identity(source) != identity:
+    created = []
+    try:
+        # Capture ALL identities before any copy, so a late missing/unknown source
+        # does not start an expensive partially usable publication.
+        for file_type in dict.fromkeys(file_types):
+            if file_type not in FILENAMES:
+                continue
+            source = working_key(tenant, job_id, file_type)
+            identity = storage.object_identity(source)
+            if identity.get('status') == 'missing' and allow_missing:
+                absent_sources.append(source)
+                continue
+            if identity.get('status') != 'exists':
+                raise RuntimeError('No se pudo verificar la versión publicada.')
+            sources[file_type] = (source, identity)
+        for file_type, (source, identity) in sources.items():
+            target = f'{source}.published-{snapshot}'
+            if not storage.copy_object(source, target, expected_etag=identity['etag']):
+                raise RuntimeError('No se pudo conservar la versión publicada. No se actualizaron los entregables.')
+            created.append(target)
+            destination = storage.object_identity(target)
+            if destination.get('status') != 'exists' or destination.get('size') != identity['size']:
+                raise RuntimeError('No se pudo verificar la copia publicada. No se actualizaron los entregables.')
+            result[file_type] = target
+        # A source may change after its own copy while another large master copies.
+        # Recheck the full set after all copies, before returning publishable keys.
+        for source, identity in sources.values():
+            if storage.object_identity(source) != identity:
+                raise RuntimeError('Los archivos cambiaron mientras se preparaba la publicación. Volvé a revisar el corte.')
+        if any(storage.object_identity(source).get('status') != 'missing' for source in absent_sources):
             raise RuntimeError('Los archivos cambiaron mientras se preparaba la publicación. Volvé a revisar el corte.')
-    if any(storage.object_identity(source).get('status') != 'missing' for source in absent_sources):
-        raise RuntimeError('Los archivos cambiaron mientras se preparaba la publicación. Volvé a revisar el corte.')
-    if not result and not allow_missing:
-        raise RuntimeError('La publicación no contiene archivos.')
-    return result
+        if not result and not allow_missing:
+            raise RuntimeError('La publicación no contiene archivos.')
+        return result
+    except Exception:
+        # The caller never receives these keys, so they would stay as
+        # unreferenced copies in the shared bucket (thumbnail included).
+        discard_unpublished_copies(created)
+        raise
 
 
 def pin_legacy_deliveries(job_id):
     """Called BEFORE overwriting working files. Failure aborts the upload.
 
     Never replace a pinned pointer: Argentina and Chile may have approved
-    different cuts. Partial copies are harmless unreferenced objects.
+    different cuts. Copies that this attempt does not pin are deleted;
+    the winner's snapshot and the working files are left in place.
 
     Pointer mode never freezes anything: the portal is meant to follow the
     newest render, so there is nothing to conserve (and no multi-GB copy to
@@ -172,13 +212,19 @@ def pin_legacy_deliveries(job_id):
             # Keep no transaction/lock alive during large R2 copies. Another
             # publisher may win; never overwrite its pinned pointer.
             keys = copy_snapshot(expected[0], job_id, list(expected[1]), allow_missing=True)
-            row = (db.query(Delivery).filter(Delivery.id == row_id)
-                   .populate_existing().with_for_update().first())
-            if row is None or row.removed_at is not None or row.published_file_keys is not None:
-                db.rollback()
-                continue
-            if identity(row) != expected:
-                db.rollback()
-                raise RuntimeError('La entrega cambió mientras se conservaba la versión publicada.')
-            row.published_file_keys = keys
-            db.commit()
+            pinned = False
+            try:
+                row = (db.query(Delivery).filter(Delivery.id == row_id)
+                       .populate_existing().with_for_update().first())
+                if row is None or row.removed_at is not None or row.published_file_keys is not None:
+                    db.rollback()
+                    continue
+                if identity(row) != expected:
+                    db.rollback()
+                    raise RuntimeError('La entrega cambió mientras se conservaba la versión publicada.')
+                row.published_file_keys = keys
+                db.commit()
+                pinned = True
+            finally:
+                if not pinned:
+                    discard_unpublished_copies(keys)
