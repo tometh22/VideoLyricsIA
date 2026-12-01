@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, File, UploadFile, 
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from auth import (
@@ -1545,7 +1546,7 @@ def admin_cost_unit_economics(
     # only the local environment would divide two-env spend by one-env
     # output — and since managed UMG production runs in staging, on prod
     # that inflates cost-per-video by roughly an order of magnitude.
-    from database import scoped_peer_db
+    from database import note_peer_read_failure, scoped_peer_db
 
     def _count(session):
         # Los ENTREGADOS se cuentan por `completed_at`, no por `created_at`:
@@ -1636,26 +1637,35 @@ def admin_cost_unit_economics(
     _waste_rates = rates_for_window(db, start_dt, end_dt)
     waste_parts = [cost_waste_breakdown(db, start=start_dt, end=end_dt,
                                         rates=_waste_rates)]
+    peer_unavailable = False
     with scoped_peer_db() as peer:
         if peer is not None:
-            d2, c2, cj2, cc2 = _count(peer)
-            delivered += d2
-            created += c2
-            cliente_jobs += cj2
-            # UNIÓN, no suma: una canción de producción gestionada puede
-            # tener jobs en los dos entornos y es UNA sola entrega. Sumar
-            # los conteos la contaría dos veces y bajaría el costo a la
-            # mitad. La clave incluye el tenant, así que dos sellos
-            # distintos con el mismo tema siguen siendo dos.
-            canciones |= cc2
-            counted_environments = 2
-            # El desperdicio también sale de los DOS entornos: la producción
-            # gestionada de UMG corre en staging, así que un subárbol local
-            # al lado de totales de dos entornos describía una porción del
-            # negocio con cara de describirlo entero.
-            waste_parts.append(
-                cost_waste_breakdown(peer, start=start_dt, end=end_dt,
-                                     rates=_waste_rates))
+            try:
+                # Las dos lecturas tienen que cerrar antes de mezclar: si
+                # la segunda falla, el conteo de la primera no entra.
+                peer_counts = _count(peer)
+                peer_waste = cost_waste_breakdown(
+                    peer, start=start_dt, end=end_dt, rates=_waste_rates)
+            except SQLAlchemyError as exc:
+                note_peer_read_failure(peer, exc)
+                peer_unavailable = True
+            else:
+                d2, c2, cj2, cc2 = peer_counts
+                delivered += d2
+                created += c2
+                cliente_jobs += cj2
+                # UNIÓN, no suma: una canción de producción gestionada puede
+                # tener jobs en los dos entornos y es UNA sola entrega. Sumar
+                # los conteos la contaría dos veces y bajaría el costo a la
+                # mitad. La clave incluye el tenant, así que dos sellos
+                # distintos con el mismo tema siguen siendo dos.
+                canciones |= cc2
+                counted_environments = 2
+                # El desperdicio también sale de los DOS entornos: la producción
+                # gestionada de UMG corre en staging, así que un subárbol local
+                # al lado de totales de dos entornos describía una porción del
+                # negocio con cara de describirlo entero.
+                waste_parts.append(peer_waste)
     waste = merge_waste_breakdowns(*waste_parts)
 
     # SIN NINGÚN SNAPSHOT no se divide.
@@ -1720,6 +1730,7 @@ def admin_cost_unit_economics(
         # 1 = only this environment was counted while the invoice covers
         # both; the cost per video is then overstated. Check before quoting.
         "counted_environments": counted_environments,
+        "peer_unavailable": peer_unavailable,
         "cost_per_delivered": cost_per_delivered,
         "cost_per_created_MISLEADING": cost_per_created,
         # El que hay que usar para cotizar: factura ÷ canciones de cliente.
@@ -1846,14 +1857,20 @@ def admin_cost_reconcile(
 
     modeled, by_tool = _modeled(db)
     # The invoice is for the shared GCP project, i.e. both environments.
-    from database import scoped_peer_db
+    from database import note_peer_read_failure, scoped_peer_db
     counted_environments = 1
+    peer_unavailable = False
     with scoped_peer_db() as peer:
         if peer is not None:
-            peer_total, peer_tools = _modeled(peer)
-            modeled += peer_total
-            by_tool += peer_tools
-            counted_environments = 2
+            try:
+                peer_total, peer_tools = _modeled(peer)
+            except SQLAlchemyError as exc:
+                note_peer_read_failure(peer, exc)
+                peer_unavailable = True
+            else:
+                modeled += peer_total
+                by_tool += peer_tools
+                counted_environments = 2
     by_tool.sort(key=lambda r: -r["cost"])
 
     variance = invoiced - modeled
@@ -1870,6 +1887,7 @@ def admin_cost_reconcile(
         ),
         "by_tool_modeled": by_tool,
         "counted_environments": counted_environments,
+        "peer_unavailable": peer_unavailable,
         "note": (
             "calibration_factor >1 = el modelo subestima; es una señal "
             "diagnóstica, no una tarifa. Recalibrá el período y su mix de "
@@ -1895,7 +1913,10 @@ def _run_attribution(db, period: str | None):
     of quietly under-reporting.
     """
     import cost_attribution as ca
-    from database import PEER_DATABASE_URL, scoped_deliveries_db, scoped_peer_db
+    from database import (
+        PEER_DATABASE_URL, note_peer_read_failure, scoped_deliveries_db,
+        scoped_peer_db,
+    )
 
     if period:
         try:
@@ -1903,11 +1924,8 @@ def _run_attribution(db, period: str | None):
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
+    peer_unavailable = False
     with scoped_peer_db() as peer:
-        sessions = {"local": db}
-        if peer is not None:
-            sessions["peer"] = peer
-
         # The deliveries portal is prod-backed; `scoped_deliveries_db` already
         # routes there and guarantees the session is returned to the pool.
         with scoped_deliveries_db() as portal_db:
@@ -1924,24 +1942,43 @@ def _run_attribution(db, period: str | None):
             rates = load_applied_rates(db, period)
 
         jobs_by_env = {
-            env: ca.collect_jobs(s, env, period=period, rates=rates)
-            for env, s in sessions.items()
+            "local": ca.collect_jobs(db, "local", period=period, rates=rates),
         }
         all_time_keys: set[str] = set()
         if period:
-            for s in sessions.values():
-                all_time_keys |= ca.collect_song_keys(s)
+            all_time_keys |= ca.collect_song_keys(db)
+
+        if peer is not None:
+            try:
+                peer_jobs = ca.collect_jobs(
+                    peer, "peer", period=period, rates=rates)
+                peer_keys = ca.collect_song_keys(peer) if period else None
+            except SQLAlchemyError as exc:
+                note_peer_read_failure(peer, exc)
+                peer_unavailable = True
+            else:
+                jobs_by_env["peer"] = peer_jobs
+                if peer_keys is not None:
+                    all_time_keys |= peer_keys
 
         result = ca.build_attribution(
             jobs_by_env, portal, period=period,
             all_time_song_keys=all_time_keys if period else None,
         )
-        result["single_environment"] = peer is None
+        result["single_environment"] = "peer" not in jobs_by_env
+        result["peer_unavailable"] = peer_unavailable
         if peer is None:
             result["warning"] = (
                 "PEER_DATABASE_URL no configurada: solo se midió este "
                 "entorno. La producción gestionada de UMG corre en STAGING, "
                 "así que el costo puede quedar muy subestimado."
+            )
+        elif peer_unavailable:
+            result["warning"] = (
+                "No se pudo leer el entorno peer (permisos o conexión). "
+                "Solo se midió este entorno. La producción gestionada de "
+                "UMG corre en STAGING, así que el costo puede quedar muy "
+                "subestimado."
             )
         result["peer_configured"] = bool(PEER_DATABASE_URL)
         return result
@@ -2044,7 +2081,7 @@ def admin_calibrate_rates(    # `def`: consulta BigQuery, que bloquea hasta
     """
     import billing_sources
     import rate_calibration as rc
-    from database import PEER_DATABASE_URL, scoped_peer_db
+    from database import PEER_DATABASE_URL, note_peer_read_failure, scoped_peer_db
 
     period = period.strip() or billing_sources.current_period()
     try:
@@ -2081,7 +2118,25 @@ def admin_calibrate_rates(    # `def`: consulta BigQuery, que bloquea hasta
                 "invoiced_by_tool": invoiced,
             }
         sessions = {"local": db, "peer": peer}
-        result = rc.derive_rates(sessions, invoiced, period)
+        try:
+            result = rc.derive_rates(sessions, invoiced, period)
+        except SQLAlchemyError as exc:
+            # Sin las llamadas del peer la tarifa sale duplicada. No se
+            # guarda nada: ni tasas parciales ni un snapshot a medias.
+            note_peer_read_failure(peer, exc)
+            return {
+                "period": period,
+                "calibrated": False,
+                "stored": False,
+                "peer_unavailable": True,
+                "reason": (
+                    "no se pudo leer el entorno peer (permisos o conexión). "
+                    "No se guardó ninguna tarifa: la factura de GCP cubre "
+                    "staging y prod, y calibrar con un solo entorno la "
+                    "duplicaría."
+                ),
+                "invoiced_by_tool": invoiced,
+            }
 
     result["invoiced_by_tool"] = invoiced
     result["gcp_total_usd"] = gcp.amount_usd

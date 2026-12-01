@@ -573,11 +573,17 @@ def background_mix(
     ddb: Session = Depends(get_deliveries_db),
 ):
     """Veo vs foto + efecto de los video lyrics vigentes en los portales, por
-    campaña. El contrato pide 50/50; el operador elige qué campañas suman."""
+    campaña. El contrato pide 50/50; el operador elige qué campañas suman.
+
+    Si el peer no puede leer jobs/ai_provenance, `build_mix` revierte esa
+    sesión y responde con `peer_unavailable` en vez de un 500. El mix queda
+    sólo con lo local; no se persiste nada.
+    """
     from background_mix import build_mix
     from database import scoped_peer_db
 
     with scoped_peer_db() as peer:
         result = build_mix(ddb, db, peer)
     result["generated_at"] = utcnow().isoformat()
+    result["peer_unavailable"] = bool(result.get("peer_unavailable"))
     return result
