@@ -977,6 +977,9 @@ body .text-gray-600 { color: #777D90; }
 .wizard-workspace-grid[data-review-split="true"] > .wizard-review-divider {
   display: flex; align-items: center; justify-content: center; align-self: stretch; min-height: 120px;
 }
+.wizard-workspace-grid[data-review-split="true"] > .wizard-preview-stage:not(:fullscreen) {
+  height: 100%; min-height: 0; max-height: 100%; overflow-y: auto; overscroll-behavior-y: contain;
+}
 .wizard-review-divider:hover, .wizard-review-divider:focus-visible { background: rgba(139,92,246,.15); }
 .wizard-review-divider:hover > span, .wizard-review-divider:focus-visible > span { background: #a78bfa; }
 .wizard-workspace-grid[data-review-split="false"] { display: flex !important; }

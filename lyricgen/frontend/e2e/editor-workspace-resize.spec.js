@@ -76,3 +76,17 @@ test('keyboard limits, pointer cancellation, reset and responsive stacking prese
   await page.setViewportSize({width:1920,height:1080});await expect(handle).toHaveAttribute('aria-valuenow','45');
   await expect.poll(()=>harness.saves.some(save=>save.segments[0].text==='Texto editado antes de ajustar'&&save.segments[0].start===0&&save.segments[0].end===2)).toBe(true);
 });
+test('the widest monitor keeps playback reachable on a short desktop', async ({page}) => {
+  const harness = await open(page);
+  const stage = page.getByTestId('wizard-preview-stage');
+  await page.setViewportSize({width:1920,height:720});
+  const handle = page.getByRole('separator',{name,exact:true});
+  await handle.focus();await handle.press('End');
+  await expect.poll(()=>stage.evaluate(node=>node.scrollHeight>node.clientHeight)).toBe(true);
+  await stage.hover();await page.mouse.wheel(0,2000);
+  const play = page.getByRole('button',{name:'Reproducir',exact:true});
+  await expect(play).toBeInViewport({ratio:1});
+  await play.click();await expect.poll(()=>page.locator('audio').evaluate(audio=>!audio.paused&&audio.currentTime>0)).toBe(true);
+  await page.getByRole('button',{name:'Pausar',exact:true}).click();
+  expect(harness.saves).toHaveLength(0);
+});

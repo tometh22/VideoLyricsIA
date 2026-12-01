@@ -12,6 +12,8 @@ Selection counts and delete controls reserve stable space so selecting the first
 
 ## Validation
 
+A review follow-up bounds the monitor column to its desktop grid row and enables independent vertical scrolling. The added 1920×720 regression widens the monitor to its upper limit, scrolls to the player, clicks play/pause and verifies no lyric save occurs. Four targeted native/resize scenarios pass after this change, including fullscreen and reload persistence.
+
 The flexible-panel follow-up passes 45 focused frontend checks and 26 browser scenarios covering resizing in both directions, playback/audio identity, no document saves from resizing, reload persistence, keyboard bounds/reset/cancellation, pending text preservation, native parity, timeline interactions, accessibility and responsive layout. The prior CI run exposed three raw-coordinate drag tests targeting the fixed footer after the layout changed; they now reveal and hover their actual handle before measuring its position, retaining all timing/collision assertions.
 
 - Prior parity validation: production build and 59 focused frontend checks passed.
