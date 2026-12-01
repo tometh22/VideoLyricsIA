@@ -16,6 +16,7 @@ test('individual wizard uses the same native preview across editor modes',async(
  await page.getByRole('button',{name:'Pantalla completa',exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>document.fullscreenElement?.dataset.testid)).toBe('wizard-preview-stage');
  expect((await preview.boundingBox()).width).toBeGreaterThan(900);
+ await page.screenshot({path:test.info().outputPath('fullscreen-preview.png')});
  await page.getByRole('button',{name:'Reproducir',exact:true}).click();await expect.poll(()=>page.locator('audio').evaluate(a=>!a.paused&&a.currentTime>0)).toBe(true);
  const at=await page.locator('audio').evaluate(a=>a.currentTime);
  await page.getByRole('button',{name:'Salir de pantalla completa',exact:true}).click();
@@ -24,7 +25,10 @@ test('individual wizard uses the same native preview across editor modes',async(
  expect(await page.locator('audio').evaluate(a=>a.currentTime)).toBeGreaterThanOrEqual(at-.1);
  await page.getByRole('button',{name:'Pausar',exact:true}).click();
 
- await page.getByRole('tab',{name:'Ajustar tiempos',exact:true}).click();await page.getByTestId('timeline-segment-body').first().dblclick();
+ await page.getByRole('tab',{name:'Ajustar tiempos',exact:true}).click();
+ const toolbar=page.getByTestId('timeline-selection-help');const toolbarHeight=(await toolbar.boundingBox()).height;
+ await page.getByTestId('timeline-segment-body').first().dblclick();
+ expect((await toolbar.boundingBox()).height).toBe(toolbarHeight);
  const field=page.getByRole('textbox',{name:'Letra de esta línea 1',exact:true});await field.fill('Texto cambiado sin salir de la línea');
  await expect.poll(()=>bodies.some(b=>b.segments.some(s=>s.text==='Texto cambiado sin salir de la línea'))).toBe(true);
  await expect(field).toBeFocused();await expect(preview.getByRole('img')).toHaveAttribute('aria-busy','false');

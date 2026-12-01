@@ -495,7 +495,7 @@ export default function UploadZone({
         previewStageRef.current.focus();
       }
     } catch {
-      setPreviewFullscreenError("No se pudo ampliar la vista. Volvé a intentarlo.");
+      setPreviewFullscreenError(t("preview.fullscreen_error") || "No se pudo ampliar la vista. Volvé a intentarlo.");
     }
   };
 
@@ -4190,7 +4190,7 @@ export default function UploadZone({
           ? "lg:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.1fr)] lg:grid-rows-[auto_minmax(0,1fr)]"
           : "lg:grid-cols-[190px_minmax(0,1fr)_minmax(400px,460px)]";
         const gridGap = isStep6 ? "gap-4" : "gap-6";
-        // Keep the same readable split in focus mode, without its step rail.
+        // Keep a stable readable split when timing tools enter focus mode.
         return (
         // QA fix 2026-05-28: grid pasa a llenar el alto del padre y a ser
         // su propio scroll context en lg+. items-start mantiene la
@@ -4199,7 +4199,7 @@ export default function UploadZone({
         // lg:min-h-0 deja la grid ocupar el espacio que el flex-col
         // exterior le da. lg:overflow-hidden previene que la grid haga
         // overflow al body — el scroll vive en la columna RIGHT.
-        <div className={`wizard-workspace-grid flex flex-col lg:grid ${gridCols} ${gridGap} [.editor-focus-mode_&]:lg:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.1fr)] [.editor-focus-mode_&]:lg:grid-rows-[minmax(0,1fr)] [.editor-focus-mode_&]:gap-4 items-start lg:items-stretch lg:h-full lg:min-h-0 lg:overflow-hidden lg:flex-1`}>
+        <div className={`wizard-workspace-grid flex flex-col lg:grid ${gridCols} ${gridGap} [.editor-focus-mode_&]:lg:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.1fr)] [.editor-focus-mode_&]:gap-4 items-start lg:items-stretch lg:h-full lg:min-h-0 lg:overflow-hidden lg:flex-1`}>
 
         {/* LEFT — step rail (vertical on desktop, horizontal pills on mobile).
             Paso 6 "Lyrics" se ve siempre; está deshabilitado hasta que
@@ -4207,11 +4207,8 @@ export default function UploadZone({
             se activa, una creación nueva auto-avanza a step 6. Editar y
             Variante recorren sus cuatro pasos en orden.
 
-            QA fix 2026-05-28 (UX): la versión anterior ocultaba labels en
-            step 6 para ganar espacio. Operador reportó que no se entendía
-            qué era cada paso. Volvemos a mostrar labels SIEMPRE — el
-            grid arriba se ajustó a 168 px de sidebar para acomodarlas. */}
-        <nav className={`wizard-step-rail flex ${isStep6 ? "lg:col-span-2 lg:flex-row" : "lg:flex-col lg:sticky lg:top-4"} gap-1.5 lg:gap-1 overflow-x-auto lg:overflow-visible w-full lg:w-auto order-first [.editor-focus-mode_&]:hidden`}>
+            Keep readable labels above the two-column lyric review. */}
+        <nav className={`wizard-step-rail flex ${isStep6 ? "lg:col-span-2 lg:flex-row" : "lg:flex-col lg:sticky lg:top-4 [.editor-focus-mode_&]:hidden"} gap-1.5 lg:gap-1 overflow-x-auto lg:overflow-visible w-full lg:w-auto order-first`}>
           {_displayWizardSteps.map((s, displayIndex) => {
             const isLyrics = s.id === 6;
             const lyricsDisabled = isLyrics && !hasReviewableContent;
@@ -4251,19 +4248,14 @@ export default function UploadZone({
           })}
         </nav>
 
-        {/* CENTER — stage: live preview of the result.
-
-            UI F3 (2026-05-26): en paso 6 el preview se monta con
-            compact=true → el componente oculta el caption inferior
-            de movement/effect (controles que ya no se están
-            editando), y el max-width del contenedor se ajusta al
-            grid column (260-320 px). Mantiene sticky para acompañar
-            el scroll del timeline en el panel derecho. */}
+        {/* The review monitor shares available width with the editor and
+            stays alongside its scrollable controls. Fullscreen keeps the
+            same monitor and audio-player portal. */}
         <div ref={previewStageRef} tabIndex={-1} data-testid="wizard-preview-stage" className="wizard-preview-stage lg:sticky lg:top-4 space-y-2 min-w-0 w-full outline-none">
-          {isStep6 && <div className="flex justify-end">
+          {isStep6 && <div data-preview-fullscreen-controls className="flex justify-end">
             <button type="button" ref={fullscreenButtonRef} onClick={togglePreviewFullscreen}
               aria-pressed={previewFullscreen} className="rounded-lg px-3 py-2 text-xs text-white ring-1 ring-white/20 hover:bg-white/10">
-              {previewFullscreen ? "Salir de pantalla completa" : "Pantalla completa"}
+              {previewFullscreen ? (t("preview.exit_fullscreen") || "Salir de pantalla completa") : (t("preview.fullscreen") || "Pantalla completa")}
             </button>
           </div>}
           {previewFullscreenError && <p role="status" className="text-xs text-amber-200">{previewFullscreenError}</p>}
@@ -4302,6 +4294,7 @@ export default function UploadZone({
               so the operator's eye never has to travel. Same proportions
               (aspect-video) as WizardLivePreview, so the layout doesn't
               jump when toggling. */}
+          <div data-preview-monitor>
           {previewFace === "title" ? (
             <TitleCardPreview
               artist={titlePreviewArtist}
@@ -4489,6 +4482,7 @@ export default function UploadZone({
               {t("upload.bg_custom_tab") || "Fondo subido"}
             </div>
           )}
+          </div>
           <p className="text-[10px] text-gray-600 px-1">
             {isStep6
               ? (nativeReviewPreview ? "Letra y cortes del render final. El fondo es de referencia hasta generarlo." : "La letra resaltada sigue el reproductor; esta vista muestra la línea activa durante la reproducción.")
@@ -4507,7 +4501,7 @@ export default function UploadZone({
               Lo portalea acá, bajo el video, para que la columna derecha
               quede full con la letra. Fuera del paso 6 no se monta. */}
           {isStep6 && onPlayerSlotRef && (
-            <div ref={onPlayerSlotRef} className="mt-1" data-testid="wizard-player-slot" />
+            <div ref={onPlayerSlotRef} data-preview-player className="mt-1" data-testid="wizard-player-slot" />
           )}
         </div>
 

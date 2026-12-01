@@ -955,7 +955,14 @@ body .text-gray-600 { color: #777D90; }
   background: #080a12; border: 0; border-radius: 0;
 }
 .wizard-preview-stage:fullscreen [data-testid="native-lyric-preview"] {
-  width: min(100%, calc((100dvh - 220px) * var(--preview-aspect, 1.7778)));
+  width: min(100%, calc((100dvh - 180px) * var(--preview-aspect, 1.7778)));
   margin-inline: auto;
 }
 .wizard-preview-stage:fullscreen > * { flex-shrink: 0; }
+
+.wizard-preview-stage:fullscreen > :not([data-preview-fullscreen-controls]):not([data-preview-monitor]):not([data-preview-player]) { display: none; }
+.wizard-preview-stage:fullscreen [data-preview-monitor] { min-height: 0; }
+.wizard-preview-stage:fullscreen [data-preview-monitor] > :not([data-testid="editor-native-preview-slot"]) {
+  max-width: min(100%, calc((100dvh - 180px) * 1.7778)); margin-inline: auto;
+}
+.wizard-preview-stage:fullscreen [data-preview-player] > :not([data-tour="editor-playbar"]) { display: none; }
