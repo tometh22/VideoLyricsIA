@@ -1328,7 +1328,8 @@ def process_delivery_batch(operation_id: str) -> dict[str, int]:
                             active.frame_size_snapshot = (job.umg_spec or {}).get("frame_size")
                             active.added_by_user_id = deliveries_added_by(op.created_by)
                             active.added_at = _now()
-                        row.delivery_id = active.id; row.status = "sent"; row.receipt = {"delivery_id": active.id, "portal": op.destination_portal, "replaced_job_id": replaced_job_id, "previous_publication": previous_publication, **({"change_requests": {"resolved": [r.id for r in resolvable], "skipped": skipped_requests}} if (row.change_request_intent or {}).get("request_ids") else {})}; row.attempts = int(row.attempts or 0) + 1; sent += 1
+                        destination = database.deliveries_destination()
+                        row.delivery_id = active.id; row.status = "sent"; row.receipt = {"delivery_id": active.id, "portal": op.destination_portal, "destination": destination, "replaced_job_id": replaced_job_id, "previous_publication": previous_publication, **({"change_requests": {"resolved": [r.id for r in resolvable], "skipped": skipped_requests}} if (row.change_request_intent or {}).get("request_ids") else {})}; row.attempts = int(row.attempts or 0) + 1; sent += 1
                         archive_duplicate(duplicate, _now())
                         active.published_file_keys = pinned
                         active.published_render_fingerprint = delivery_freshness.render_fingerprint(job)
@@ -1356,6 +1357,7 @@ def process_delivery_batch(operation_id: str) -> dict[str, int]:
                             "artist": job.artist, "song": job.song_title, "revision": active.published_revision,
                             "content_changed": changed, "source": "campaign_bulk", "delivery_batch_id": op.id,
                             "deliveries_database": "portal" if database.DELIVERIES_DATABASE_URL else "local",
+                            "deliveries_destination": database.deliveries_destination(),
                             "replaced_job_id": replaced_job_id, "previous_publication": previous_publication,
                             "resolved_change_requests": [r.id for r in resolvable],
                         }))

@@ -23212,6 +23212,7 @@ async def admin_list_change_requests(
     from delivery_qc_runtime import delivery_readiness_gate
 
     from published_request_review import review_context as published_review_context
+    from change_request_workflow import timestamp as _closure_timestamp
     items = []
     for cr in crs:
         d = deliveries_by_id.get(cr.delivery_id)
@@ -23261,6 +23262,14 @@ async def admin_list_change_requests(
             "closed_over_unpublished_render": bool(
                 cr.resolved_at and cr.resolution_source == "publication" and d
                 and delivery_freshness.client_correction_unpublished(job, d)
+            ),
+            # Cierre histórico que atribuyó una publicación anterior al pedido.
+            # Se marca; no se reescribe la fila.
+            "closure_predates_request": bool(
+                cr.resolved_at and cr.resolution_source == "publication" and d
+                and _closure_timestamp(d.content_updated_at)
+                and _closure_timestamp(cr.submitted_at)
+                and _closure_timestamp(d.content_updated_at) < _closure_timestamp(cr.submitted_at)
             ),
             "resolved_by_revision": cr.resolved_by_revision,
             "resolution_source": cr.resolution_source,
@@ -23491,7 +23500,8 @@ def admin_change_request_verification(cr_id: int, current_user: dict = Depends(g
     recurrences = _crv.recurrences_by_request(siblings).get(cr.id, [])
     ddb.rollback()
     job = db.query(Job).filter(Job.job_id == delivery.job_id).first() if delivery.job_id else None
-    result = _crv.verify_request(db, job, cr) if _crv.enabled() else None
+    result = (_crv.verify_request(db, job, cr, at=delivery.content_updated_at)
+              if _crv.enabled() else None)
     return {'change_request_id': cr.id, 'enabled': _crv.enabled(), 'verification': result,
             'recurrences': recurrences}
 
@@ -23564,6 +23574,9 @@ class ConfirmPublicationRequest(BaseModel):
     publication_review_token: str | None = Field(default=None, min_length=64, max_length=64)
     publication_review_reason: str = Field(default='', max_length=2000)
     confirmed_published_review: bool = False
+    # Cierre distinto de "esta publicación atiende el pedido": el video no
+    # cambia. Exige motivo sustantivo y no deja resolved_by_revision.
+    no_change_required: bool = False
     # Justificación interna por punto ✘ de la verificación automática.
     point_overrides: dict[str, str] = Field(default_factory=dict)
     # PUBLISH_REVIEW_SUMMARY=prompt: token del resumen visto antes de cerrar.
@@ -23621,6 +23634,50 @@ def admin_confirm_change_request_publication(cr_id: int, body: ConfirmPublicatio
         # mostrarse para terminar en otro rechazo.
         if _review_decision["pending"]:
             raise HTTPException(status_code=409, detail=_publish_review.required_detail(_review_decision["pending"]))
+    from change_request_workflow import substantive_reason, timestamp as _published_timestamp
+    if body.no_change_required:
+        # No atribuye una versión. El motivo tiene que explicar por qué el
+        # pedido no necesita otro video; '.' no alcanza. La verificación
+        # sigue mirando la letra publicada, no un editor posterior.
+        reason = (body.publication_review_reason or body.resolution_note).strip()
+        if not substantive_reason(reason):
+            raise HTTPException(status_code=422, detail={
+                'code': 'resolution_reason_insubstantial',
+                'message': 'Un cierre sin cambio de video necesita un motivo. Un punto o una letra no alcanzan.',
+            })
+        verification_audit = _change_request_close_verification(
+            db, ddb, cr, body.point_overrides, job=job, at=delivery.content_updated_at)
+        _require_publish_review()
+        now = datetime.now(timezone.utc)
+        cr.resolved_at = now
+        cr.updated_at = now
+        cr.resolved_by_user_id = deliveries_added_by(current_user['id'])
+        cr.resolved_by_revision = None
+        cr.resolution_source = 'no_change_required'
+        cr.resolution_note = f'Sin cambio de video requerido: {reason}'
+        ddb.commit()
+        db.add(AuditLog(user_id=current_user['id'], action='delivery.change_request.resolve', detail={
+            'change_request_id': cr_id, 'job_id': delivery.job_id,
+            'source': 'no_change_required',
+            'published_render_fingerprint': delivery.published_render_fingerprint,
+            'current_render_fingerprint': (
+                delivery_freshness.render_fingerprint(job) if job is not None else None
+            ),
+            'reason': reason,
+            'actor_user_id': current_user['id'],
+            'actor_email': current_user.get('email'),
+            'actor_username': current_user.get('username'),
+            'verification_bound_to': 'published_cut',
+            'verified_at': delivery.content_updated_at.isoformat() if delivery.content_updated_at else None,
+            **({'verification': verification_audit} if verification_audit else {}),
+        }))
+        for _row in _publish_review.audit_entries(
+                current_user['id'], _review_decision, _review_tokens, 'confirm_publication',
+                delivery_id=delivery.id, change_request_id=cr_id):
+            db.add(_row)
+        db.commit()
+        return {'ok': True, 'resolved_at': now.isoformat(), 'updated_at': now.isoformat(),
+                'resolved_by_revision': None, 'human_review': False, 'no_change_required': True}
     published_fp = delivery.published_render_fingerprint or ""
     current_fp = delivery_freshness.render_fingerprint(job) if job is not None else ""
     if (not published_fp or body.reviewed_render_fingerprint != published_fp
@@ -23628,6 +23685,13 @@ def admin_confirm_change_request_publication(cr_id: int, body: ConfirmPublicatio
         raise HTTPException(status_code=409, detail={
             'code': 'publication_render_mismatch',
             'message': 'El corte revisado no es el publicado. Publicá ese render antes de cerrar el pedido.',
+        })
+    published_at = _published_timestamp(delivery.content_updated_at)
+    submitted_at = _published_timestamp(cr.submitted_at)
+    if published_at is None or submitted_at is None or published_at < submitted_at:
+        raise HTTPException(status_code=409, detail={
+            'code': 'published_before_request',
+            'message': 'La publicación es anterior al pedido. No prueba qué versión atiende la corrección.',
         })
     if body.publication_review_token:
         from published_request_review import review_context
@@ -23644,12 +23708,20 @@ def admin_confirm_change_request_publication(cr_id: int, body: ConfirmPublicatio
                 'code': 'published_review_required',
                 'message': 'Revisá cada punto en la versión publicada, confirmá la revisión y escribí el motivo.',
             })
+        if not substantive_reason(reason):
+            raise HTTPException(status_code=422, detail={
+                'code': 'resolution_reason_insubstantial',
+                'message': 'El motivo tiene que explicar qué versión atiende el pedido. Un punto o una letra no alcanzan.',
+            })
         # The human may attest an already corrected publication even when
         # editor timestamps/text matching cannot prove it. This closes ONLY
         # this request; it never approves, renders or publishes a job. Each
         # point that the lyric check marks ✘ still needs its own reason: a
-        # single "revisé todo" was how incomplete fixes got closed.
-        verification_audit = _change_request_close_verification(db, ddb, cr, body.point_overrides, job=job)
+        # single "revisé todo" was how incomplete fixes got closed. The
+        # check uses the lyrics approved at publication time, not a later
+        # editor save that was never published.
+        verification_audit = _change_request_close_verification(
+            db, ddb, cr, body.point_overrides, job=job, at=delivery.content_updated_at)
         _require_publish_review()
         now = datetime.now(timezone.utc)
         revision = context['published_revision']
@@ -23670,6 +23742,8 @@ def admin_confirm_change_request_publication(cr_id: int, body: ConfirmPublicatio
             'actor_user_id': current_user['id'],
             'actor_email': current_user.get('email'),
             'actor_username': current_user.get('username'),
+            'verification_bound_to': 'published_cut',
+            'verified_at': delivery.content_updated_at.isoformat() if delivery.content_updated_at else None,
             **({'verification': verification_audit} if verification_audit else {}),
         }))
         for _row in _publish_review.audit_entries(
@@ -23699,7 +23773,8 @@ def admin_confirm_change_request_publication(cr_id: int, body: ConfirmPublicatio
         # canción y dejaba cerrar un estribillo arreglado una sola vez.
         if body.text_review_token:
             raise HTTPException(status_code=409, detail='La comprobación cambió. Actualizá y revisá el pedido antes de cerrar.')
-        verification_audit = _change_request_close_verification(db, ddb, cr, body.point_overrides, job=job)
+        verification_audit = _change_request_close_verification(
+            db, ddb, cr, body.point_overrides, job=job, at=delivery.content_updated_at)
     elif body.text_review_token and not _cr_guard.enabled():
         raise HTTPException(status_code=409, detail='La comprobación cambió. Actualizá y revisá el pedido antes de cerrar.')
     if _cr_guard.enabled() and not _crv.enabled():
@@ -23755,6 +23830,8 @@ def admin_confirm_change_request_publication(cr_id: int, body: ConfirmPublicatio
         'actor_user_id': current_user['id'],
         'actor_email': current_user.get('email'),
         'actor_username': current_user.get('username'),
+        'verification_bound_to': 'published_cut',
+        'verified_at': delivery.content_updated_at.isoformat() if delivery.content_updated_at else None,
         **({'manual_text_review': manual_text_review} if manual_text_review else {}),
         **({'verification': verification_audit} if verification_audit else {}),
     }))
@@ -24728,10 +24805,19 @@ async def admin_resolve_change_request(
             "code": "resolution_reason_required",
             "message": "Explicá por qué el pedido está atendido. Cerrar manualmente no publica otro video.",
         })
-    # Cada punto del pedido contra la letra publicada: un ✘ sólo se cierra
-    # con una justificación interna por punto (nunca llega al cliente).
+    from change_request_workflow import substantive_reason
+    if not substantive_reason(note, minimum=4):
+        raise HTTPException(status_code=422, detail={
+            "code": "resolution_reason_insubstantial",
+            "message": "El motivo tiene que explicar el cierre. Un punto o una letra no alcanzan.",
+        })
+    # Cada punto del pedido contra la letra publicada en ese corte, no contra
+    # un editor guardado después. Un ✘ sólo se cierra con una justificación
+    # interna por punto (nunca llega al cliente).
+    delivery = ddb.query(Delivery).filter(Delivery.id == cr.delivery_id).first()
     verification_audit = _change_request_close_verification(
-        db, ddb, cr, (body or {}).get("point_overrides") if isinstance(body, dict) else None)
+        db, ddb, cr, (body or {}).get("point_overrides") if isinstance(body, dict) else None,
+        at=delivery.content_updated_at if delivery is not None else None)
     now = datetime.now(timezone.utc)
     cr.resolved_at = now
     cr.updated_at = now
@@ -24750,6 +24836,11 @@ async def admin_resolve_change_request(
             "change_request_id": cr_id,
             "delivery_id": cr.delivery_id,
             "note_preview": note[:200] if note else None,
+            "verification_bound_to": "published_cut",
+            "verified_at": (
+                delivery.content_updated_at.isoformat()
+                if delivery is not None and delivery.content_updated_at else None
+            ),
             **({"verification": verification_audit} if verification_audit else {}),
         },
     ))

@@ -204,10 +204,12 @@ def get_db():
 # las escrituras/lecturas de deliveries pueden rutearse a una DB externa
 # (la de prod) vía DELIVERIES_DATABASE_URL.
 #
-# Solo se activa si la env var está seteada (staging). Sin ella,
+# Solo se activa si la env var está seteada. Sin ella,
 # DeliveriesSessionLocal ES SessionLocal y get_deliveries_db es idéntico a
-# get_db → prod y dev quedan byte-a-byte iguales que hoy. NO se corre
-# create_all contra este engine: la DB externa (prod) es dueña de su schema.
+# get_db → prod y dev de una sola base quedan igual que hoy. Un proceso que
+# publica a un portal externo lo declara con REQUIRE_EXTERNAL_DELIVERIES_DB
+# y, si falta la URL, no cae a la tabla local. NO se corre create_all contra
+# este engine: la DB externa es dueña de su schema.
 DELIVERIES_DATABASE_URL = os.environ.get("DELIVERIES_DATABASE_URL", "").strip()
 DELIVERIES_DATABASE_URL = _normalize_postgres_driver(DELIVERIES_DATABASE_URL)
 
@@ -302,27 +304,97 @@ class PortalDeliveriesUnconfigured(RuntimeError):
     """campaign_bulk iba a escribir la tabla local que el portal no lee."""
 
 
+def _truthy_env(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def portal_deliveries_required() -> bool:
     """True cuando caer a la DB local publicaría en un sitio que el portal no mira.
 
-    Producción y los tests de una sola base no entran: ahí la base local ES
-    el portal. Staging, y cualquier proceso que mapea usuarios a otra base
-    (DELIVERIES_ADDED_BY_USER_ID), tienen que tener la URL o no publicar.
+    Producción, dev y los tests de una sola base no entran: ahí la base local
+    ES el portal y no hace falta URL. No se infiere del nombre del entorno
+    (staging/production): el proceso que publica a un portal externo tiene
+    que decirlo con REQUIRE_EXTERNAL_DELIVERIES_DB. DELIVERIES_ADDED_BY_USER_ID
+    también lo exige, porque mapear el autor sólo tiene sentido si la base
+    de entregas es otra.
     """
-    environment = os.environ.get("ENVIRONMENT", "production").strip().lower()
-    if environment == "staging":
+    if _truthy_env("REQUIRE_EXTERNAL_DELIVERIES_DB"):
         return True
     if os.environ.get("DELIVERIES_ADDED_BY_USER_ID", "").strip():
         return True
     return False
 
 
+def deliveries_destination() -> dict:
+    """Base/host que va a recibir la escritura, sin usuario ni clave.
+
+    El receipt de campaign_bulk tiene que decir a qué base fue, no sólo el
+    delivery_id: el mismo número existe en la tabla local y en la del portal.
+    """
+    from urllib.parse import unquote, urlparse
+
+    ensure_deliveries_binding()
+    external = bool(DELIVERIES_DATABASE_URL)
+    raw = DELIVERIES_DATABASE_URL or os.environ.get("DATABASE_URL", "") or ""
+    if raw.startswith("sqlite"):
+        path = unquote(raw.split("sqlite:///", 1)[-1] if "sqlite:///" in raw else raw)
+        name = path.rsplit("/", 1)[-1] or "sqlite"
+        return {"mode": "external" if external else "local", "host": "sqlite", "database": name}
+    parsed = urlparse(raw)
+    return {
+        "mode": "external" if external else "local",
+        "host": parsed.hostname or "local",
+        "database": (parsed.path or "").lstrip("/") or None,
+    }
+
+
+def warn_deliveries_destination(queue_names) -> str | None:
+    """Avisa al arrancar si este worker no puede escribir el portal.
+
+    campaign_control publica. interactive, batch_render y quality no la
+    consumen, pero sí marcan frescura (stale / fingerprint del render) y
+    usan la misma regla: con portal externo exigido y sin URL, no escriben
+    la tabla local. Devuelve un código para tests, o None si el destino
+    está bien (URL presente, o una sola base legítima).
+    """
+    import logging
+
+    log = logging.getLogger(__name__)
+    names = list(queue_names or [])
+    ensure_deliveries_binding()
+    if DELIVERIES_DATABASE_URL:
+        if "campaign_control" in names:
+            dest = deliveries_destination()
+            log.info(
+                "[WORKER] campaign_control writes deliveries to %s/%s (%s)",
+                dest.get("host"), dest.get("database"), dest.get("mode"),
+            )
+        return None
+    if not portal_deliveries_required():
+        if "campaign_control" in names:
+            log.info("[WORKER] campaign_control uses the local database (jobs and deliveries share it)")
+        return None
+    if "campaign_control" in names:
+        log.critical(
+            "[WORKER] campaign_control requires DELIVERIES_DATABASE_URL; "
+            "publishes will fail instead of writing the local deliveries table"
+        )
+        return "portal_deliveries_database_unconfigured"
+    log.error(
+        "[WORKER] queues=%s require an external deliveries database but "
+        "DELIVERIES_DATABASE_URL is unset; freshness writes will be skipped",
+        ",".join(names),
+    )
+    return "freshness_writes_skipped"
+
+
 def open_campaign_deliveries():
     """Sesión de campaign_bulk. Nunca un fallback silencioso a la base local.
 
     Si la URL está, se usa aunque database se haya importado antes de tenerla.
-    Si no está y este proceso no es el portal, levanta PortalDeliveriesUnconfigured
-    en vez de insertar una fila que el portal no va a mostrar.
+    Si no está y este proceso exige portal externo, levanta
+    PortalDeliveriesUnconfigured en vez de insertar una fila que el portal
+    no va a mostrar. Una sola base (prod/dev sin el flag) sigue siendo local.
     """
     ensure_deliveries_binding()
     if not DELIVERIES_DATABASE_URL and portal_deliveries_required():

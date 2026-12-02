@@ -28,6 +28,13 @@ def review_context(job, delivery, request):
     if (has_unpublished_changes(delivery) or needs_publish(job, delivery)
             or render_fingerprint(job) != delivery.published_render_fingerprint):
         return None
+    # A publication close has to name a cut published AFTER the request.
+    # An older snapshot, even with the same fingerprint, does not attend it.
+    from change_request_workflow import timestamp
+    published_at = timestamp(getattr(delivery, "content_updated_at", None))
+    submitted_at = timestamp(getattr(request, "submitted_at", None))
+    if published_at is None or submitted_at is None or published_at < submitted_at:
+        return None
     # This is a concurrency receipt, not authorization. In pointer/legacy
     # mode the working render can change the published bytes, so bind it too.
     identity = [

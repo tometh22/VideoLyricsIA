@@ -19,6 +19,8 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from database import (
     AuditLog, Delivery, DeliveryBatchItem, DeliveryChangeRequest, SessionLocal, User,
 )
@@ -134,15 +136,24 @@ def test_campaign_bulk_updates_the_portal_row_and_does_not_insert_locally(
             assert audit.detail["delivery_id"] == existing_id
             assert audit.detail["deliveries_database"] == "portal"
             assert audit.detail["revision"] == 3
+            destination = item.receipt["destination"]
+            assert destination["mode"] == "external"
+            assert destination["host"] == "sqlite"
+            assert destination["database"].endswith(".db")
+            assert audit.detail["deliveries_destination"] == destination
+            assert "://" not in str(destination)
 
 
+@pytest.mark.parametrize("environment", ["production", "staging"])
 def test_campaign_bulk_fails_instead_of_falling_back_to_the_local_database(
-    client, admin_token, monkeypatch,
+    client, admin_token, monkeypatch, environment,
 ):
     import art_track_campaigns as atc
 
     monkeypatch.setenv("BATCH_CAMPAIGN_ENABLED", "1")
-    monkeypatch.setenv("ENVIRONMENT", "staging")
+    monkeypatch.setenv("ENVIRONMENT", environment)
+    monkeypatch.setenv("REQUIRE_EXTERNAL_DELIVERIES_DB", "1")
+    monkeypatch.delenv("DELIVERIES_ADDED_BY_USER_ID", raising=False)
     monkeypatch.delenv("DELIVERIES_DATABASE_URL", raising=False)
     campaign = _campaign_for(client, admin_token, "Sin portal")
     job_id = _seed_campaign_job(campaign, s3_keys={
@@ -350,3 +361,151 @@ def test_recorded_fingerprint_hides_approve_when_the_portal_cannot_see_the_job()
     delivery.published_file_keys = None
     delivery.file_sizes = {"_latest_render_fingerprint": "b" * 64}
     assert client_correction_unpublished(None, delivery) is False
+
+
+def test_external_portal_is_a_flag_not_the_environment_name(monkeypatch):
+    import database
+
+    monkeypatch.delenv("REQUIRE_EXTERNAL_DELIVERIES_DB", raising=False)
+    monkeypatch.delenv("DELIVERIES_ADDED_BY_USER_ID", raising=False)
+    monkeypatch.setenv("ENVIRONMENT", "staging")
+    assert database.portal_deliveries_required() is False
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    assert database.portal_deliveries_required() is False
+    monkeypatch.setenv("REQUIRE_EXTERNAL_DELIVERIES_DB", "1")
+    assert database.portal_deliveries_required() is True
+    monkeypatch.delenv("REQUIRE_EXTERNAL_DELIVERIES_DB")
+    monkeypatch.setenv("DELIVERIES_ADDED_BY_USER_ID", "62")
+    assert database.portal_deliveries_required() is True
+
+
+def test_destination_identity_omits_credentials(monkeypatch):
+    import database
+
+    url = "postgresql://portal_user:s3cret@db.internal:5432/genly_prd"
+    # No llama a ensure: normalizar la URL abriría un engine contra ese host.
+    monkeypatch.setattr(database, "DELIVERIES_DATABASE_URL", url)
+    monkeypatch.setattr(database, "ensure_deliveries_binding", lambda: None)
+    destination = database.deliveries_destination()
+    assert destination == {"mode": "external", "host": "db.internal", "database": "genly_prd"}
+    assert "s3cret" not in str(destination)
+    assert "portal_user" not in str(destination)
+
+
+def test_workers_name_a_missing_external_database(monkeypatch):
+    import database
+
+    monkeypatch.setenv("REQUIRE_EXTERNAL_DELIVERIES_DB", "1")
+    monkeypatch.delenv("DELIVERIES_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DELIVERIES_ADDED_BY_USER_ID", raising=False)
+    saved = (database.DELIVERIES_DATABASE_URL, database._deliveries_url_bound)
+    database.DELIVERIES_DATABASE_URL = ""
+    database._deliveries_url_bound = ""
+    try:
+        assert database.warn_deliveries_destination(
+            ["campaign_control", "transcription_batch"]) == "portal_deliveries_database_unconfigured"
+        assert database.warn_deliveries_destination(["enterprise", "default"]) == "freshness_writes_skipped"
+        assert database.warn_deliveries_destination(["batch_render"]) == "freshness_writes_skipped"
+        assert database.warn_deliveries_destination(["transcription_quality"]) == "freshness_writes_skipped"
+        monkeypatch.delenv("REQUIRE_EXTERNAL_DELIVERIES_DB")
+        assert database.warn_deliveries_destination(["campaign_control"]) is None
+    finally:
+        database.DELIVERIES_DATABASE_URL, database._deliveries_url_bound = saved
+
+
+def test_freshness_writers_skip_the_local_table_when_an_external_portal_is_required(
+    db, approved_job, monkeypatch,
+):
+    from delivery_freshness import mark_deliveries_stale, note_latest_render
+
+    row = Delivery(
+        job_id=approved_job.job_id, label="Portal", file_types=["video"],
+        artist_snapshot="Artist", song_title_snapshot="Song", tenant_snapshot=approved_job.tenant_id,
+        portal_id="chile", added_by_user_id=1, added_at=datetime.now(timezone.utc),
+        published_revision=1, published_render_fingerprint="a" * 64,
+        published_file_keys={"video": "published/old.mp4"},
+    )
+    db.add(row)
+    db.commit()
+    monkeypatch.setenv("REQUIRE_EXTERNAL_DELIVERIES_DB", "1")
+    monkeypatch.delenv("DELIVERIES_DATABASE_URL", raising=False)
+    assert mark_deliveries_stale(approved_job.job_id) == 0
+    assert note_latest_render(approved_job.job_id) == 0
+    db.expire_all()
+    assert db.get(Delivery, row.id).stale_since is None
+    monkeypatch.delenv("REQUIRE_EXTERNAL_DELIVERIES_DB")
+    assert mark_deliveries_stale(approved_job.job_id) == 1
+    db.expire_all()
+    assert db.get(Delivery, row.id).stale_since is not None
+
+
+def test_a_failed_campaign_retries_only_against_the_external_database(
+    client, admin_token, monkeypatch, tmp_path,
+):
+    """El worker sin URL falla. Con la URL, el reintento actualiza la fila
+    del portal y repetirlo no crea otra ni sube la revisión."""
+    import art_track_campaigns as atc
+    import database
+
+    monkeypatch.setenv("BATCH_CAMPAIGN_ENABLED", "1")
+    monkeypatch.setenv("REQUIRE_EXTERNAL_DELIVERIES_DB", "1")
+    monkeypatch.delenv("DELIVERIES_DATABASE_URL", raising=False)
+    campaign = _campaign_for(client, admin_token, "Reintento")
+    job_id = _seed_campaign_job(campaign, s3_keys={
+        "video": "t/j/lyric_video.mp4", "short": "t/j/short.mp4",
+        "thumbnail": "t/j/thumbnail.jpg",
+    })
+    operation = _run_bulk_delivery(client, admin_token, campaign.id, "retry-ext-" + uuid.uuid4().hex)
+    with (
+        patch.object(atc.storage, "is_enabled", return_value=True),
+        patch.object(atc.storage, "object_exists", return_value=True),
+    ):
+        atc.process_delivery_batch(operation)
+    with SessionLocal() as local:
+        assert local.query(Delivery).filter(Delivery.job_id == job_id).count() == 0
+        item = local.query(DeliveryBatchItem).filter_by(delivery_batch_id=operation).one()
+        assert item.status == "failed"
+        assert item.error_code == "portal_deliveries_database_unconfigured"
+
+    portal_url = "sqlite:///" + str(tmp_path / "portal.db")
+    with _portal_database(portal_url):
+        database.Base.metadata.create_all(database.deliveries_engine)
+        with database.DeliveriesSessionLocal() as portal:
+            existing = Delivery(
+                job_id=job_id, label="Campaña", file_types=["video", "short", "thumbnail"],
+                artist_snapshot="Artist", song_title_snapshot="Song", tenant_snapshot=campaign.tenant_id,
+                portal_id="chile", added_by_user_id=1, added_at=datetime.now(timezone.utc),
+                published_revision=2, published_render_fingerprint="0" * 64,
+                published_file_keys={"video": "old/lyric_video.mp4"},
+            )
+            portal.add(existing)
+            portal.commit()
+            existing_id = existing.id
+        with (
+            patch.object(atc.storage, "is_enabled", return_value=True),
+            patch.object(atc.storage, "object_exists", return_value=True),
+            patch("delivery_snapshots.copy_snapshot", return_value={"video": "pinned/video.mp4", "short": "pinned/short.mp4", "thumbnail": "pinned/thumb.jpg"}),
+        ):
+            atc.process_delivery_batch(operation)
+            with database.DeliveriesSessionLocal() as portal:
+                first = portal.get(Delivery, existing_id)
+                revision = first.published_revision
+                fingerprint = first.published_render_fingerprint
+            assert revision == 3
+            with SessionLocal() as local:
+                item = local.query(DeliveryBatchItem).filter_by(delivery_batch_id=operation).one()
+                item.status = "failed"
+                local.commit()
+            atc.process_delivery_batch(operation)
+            atc.process_delivery_batch(operation)
+        with database.DeliveriesSessionLocal() as portal:
+            row = portal.get(Delivery, existing_id)
+            assert portal.query(Delivery).filter(Delivery.job_id == job_id).count() == 1
+            assert row.published_revision == revision
+            assert row.published_render_fingerprint == fingerprint
+        with SessionLocal() as local:
+            assert local.query(Delivery).filter(Delivery.job_id == job_id).count() == 0
+            item = local.query(DeliveryBatchItem).filter_by(delivery_batch_id=operation).one()
+            assert item.status == "sent"
+            assert item.receipt["destination"]["mode"] == "external"
+            assert item.receipt["destination"]["host"] == "sqlite"

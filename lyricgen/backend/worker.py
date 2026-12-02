@@ -837,6 +837,8 @@ def main():
     # _resolve_queue_names(). Default = the shared legacy queues plus the
     # isolated audio-preview queue.
     queue_names = _resolve_queue_names()
+    from database import warn_deliveries_destination
+    warn_deliveries_destination(queue_names)
     queues = [Queue(name, connection=conn) for name in queue_names]
     _schedule_worker_maintenance(queue_names)
     # WarmOnlyWorker: a burst of deploys (2nd SIGTERM mid-drain) would otherwise

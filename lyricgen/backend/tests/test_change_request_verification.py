@@ -267,3 +267,24 @@ def test_an_explicit_lyric_replacement_is_not_swallowed_as_portal_status():
     result = v.verify('cambiar "Aprobar" por "Vivir"', [seg(0.0, 3.0, "Vivir")])
     assert statuses(result) == [("text", "ok")]
     assert result["points"][0]["expected"] == "Vivir"
+
+
+def test_a_quoted_visual_title_is_not_a_lyric_line():
+    """'Flora y Fauno' es un estilo. La cita no se exige en la letra."""
+    result = v.verify('El fondo tiene que ser "Flora y Fauno"', [seg(0.0, 3.0, "Flora y Fauno")])
+    assert statuses(result) == [("visual", "manual")]
+    assert result["blocking"] is False
+    assert "expected" not in result["points"][0] or result["points"][0].get("expected") in (None, "")
+
+
+def test_a_quoted_approve_button_is_not_a_lyric_line():
+    result = v.verify('Sacar el botón "Aprobar"', [seg(0.0, 3.0, "Aprobar")])
+    assert statuses(result) == [("manual", "manual")]
+    assert result["points"][0]["reason"] == "portal_status_complaint"
+    assert result["blocking"] is False
+
+
+def test_a_lyric_quoted_inside_a_video_sentence_is_still_lyrics():
+    result = v.verify('0:01 en el video: "quiero vivir contigo hoy"', [seg(0.0, 3.0, "quiero vivir contigo hoy")])
+    assert statuses(result) == [("text", "ok")]
+    assert result["points"][0]["expected"] == "quiero vivir contigo hoy"

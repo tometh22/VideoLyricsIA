@@ -227,21 +227,47 @@ def prores_pending(
     ]
 
 
+def _refuse_local_deliveries_fallback(action: str, job_id: str) -> bool:
+    """No escribir la tabla local cuando el portal vive en otra base.
+
+    Lo llaman los renders (interactive, batch_render, quality) al marcar
+    stale o anotar el fingerprint, y el API al terminar un job. Esos
+    procesos no consumen campaign_control. Sin URL y sin exigencia de
+    portal externo, la base local es el portal (prod/dev de una sola DB).
+    """
+    from database import DELIVERIES_DATABASE_URL, ensure_deliveries_binding, portal_deliveries_required
+
+    ensure_deliveries_binding()
+    if portal_deliveries_required() and not DELIVERIES_DATABASE_URL:
+        logger.error(
+            "[DELIVERY] %s for job=%s skipped: an external deliveries database is required "
+            "and DELIVERIES_DATABASE_URL is unset. Not writing the local table.",
+            action, job_id,
+        )
+        return True
+    return False
+
+
 def mark_deliveries_stale(job_id: str, reason: str = STALE_EDITING) -> int:
     """Flag every active publication of `job_id` as mid-flight.
 
-    Called when a re-render is requested. Until the operator publishes
-    the result, the portal says "se están aplicando cambios" instead of
-    presenting the download as final — the honest answer during the
-    window where the MP4 has already been replaced and the broadcast
+    Called when a re-render is requested (API edit/retry, and the render
+    workers via pipeline STALE_PRORES / STALE_FAILED). Until the operator
+    publishes the result, the portal says "se están aplicando cambios"
+    instead of presenting the download as final — the honest answer during
+    the window where the MP4 has already been replaced and the broadcast
     master has not.
 
     Returns how many rows were flagged. Never raises: the edit must
-    proceed even if the portal database is unreachable.
+    proceed even if the portal database is unreachable. If this process
+    must write an external portal and the URL is missing, it skips rather
+    than flagging the local table the portal does not read.
     """
     try:
         from database import Delivery, scoped_deliveries_db
 
+        if _refuse_local_deliveries_fallback("mark_deliveries_stale", job_id):
+            return 0
         now = datetime.now(timezone.utc)
         with scoped_deliveries_db() as ddb:
             rows = (
@@ -363,6 +389,8 @@ def note_latest_render(job_id: str) -> int:
     try:
         from database import Delivery, Job, SessionLocal, scoped_deliveries_db
 
+        if _refuse_local_deliveries_fallback("note_latest_render", job_id):
+            return 0
         with SessionLocal() as db:
             job = db.query(Job).filter(Job.job_id == job_id).first()
             if job is None:
