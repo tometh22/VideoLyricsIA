@@ -227,21 +227,47 @@ def prores_pending(
     ]
 
 
+def _refuse_local_deliveries_fallback(action: str, job_id: str) -> bool:
+    """No escribir la tabla local cuando el portal vive en otra base.
+
+    Lo llaman los renders (interactive, batch_render, quality) al marcar
+    stale o anotar el fingerprint, y el API al terminar un job. Esos
+    procesos no consumen campaign_control. Sin URL y sin exigencia de
+    portal externo, la base local es el portal (prod/dev de una sola DB).
+    """
+    from database import DELIVERIES_DATABASE_URL, ensure_deliveries_binding, portal_deliveries_required
+
+    ensure_deliveries_binding()
+    if portal_deliveries_required() and not DELIVERIES_DATABASE_URL:
+        logger.error(
+            "[DELIVERY] %s for job=%s skipped: an external deliveries database is required "
+            "and DELIVERIES_DATABASE_URL is unset. Not writing the local table.",
+            action, job_id,
+        )
+        return True
+    return False
+
+
 def mark_deliveries_stale(job_id: str, reason: str = STALE_EDITING) -> int:
     """Flag every active publication of `job_id` as mid-flight.
 
-    Called when a re-render is requested. Until the operator publishes
-    the result, the portal says "se están aplicando cambios" instead of
-    presenting the download as final — the honest answer during the
-    window where the MP4 has already been replaced and the broadcast
+    Called when a re-render is requested (API edit/retry, and the render
+    workers via pipeline STALE_PRORES / STALE_FAILED). Until the operator
+    publishes the result, the portal says "se están aplicando cambios"
+    instead of presenting the download as final — the honest answer during
+    the window where the MP4 has already been replaced and the broadcast
     master has not.
 
     Returns how many rows were flagged. Never raises: the edit must
-    proceed even if the portal database is unreachable.
+    proceed even if the portal database is unreachable. If this process
+    must write an external portal and the URL is missing, it skips rather
+    than flagging the local table the portal does not read.
     """
     try:
         from database import Delivery, scoped_deliveries_db
 
+        if _refuse_local_deliveries_fallback("mark_deliveries_stale", job_id):
+            return 0
         now = datetime.now(timezone.utc)
         with scoped_deliveries_db() as ddb:
             rows = (
@@ -298,6 +324,152 @@ def clear_size_cache(r2_keys: Iterable[str]) -> int:
     except Exception as exc:
         logger.warning("[DELIVERY] size cache invalidation skipped: %s", exc)
         return 0
+
+
+LATEST_RENDER_FINGERPRINT_KEY = "_latest_render_fingerprint"
+
+
+def recorded_render_fingerprint(delivery) -> str | None:
+    """Fingerprint the renderer wrote on the portal row, if any.
+
+    The portal process often cannot see the job (UMG jobs live in the other
+    environment). The row itself then has to say which render is current.
+    """
+    sizes = getattr(delivery, "file_sizes", None) or {}
+    if not isinstance(sizes, dict):
+        return None
+    value = sizes.get(LATEST_RENDER_FINGERPRINT_KEY)
+    return value if isinstance(value, str) and value else None
+
+
+def client_correction_unpublished(job, delivery) -> bool:
+    """The client is being served a pinned snapshot of an older cut.
+
+    Pointer mode (published_file_keys is None) already serves the working
+    file, so a fingerprint difference there is not "unpublished". A pinned
+    snapshot keeps serving the old bytes until someone publishes again.
+    stale_since / stale_reason are not required: a render can finish and
+    leave those flags empty while the published fingerprint still names
+    the previous cut.
+    """
+    if delivery is None or getattr(delivery, "published_file_keys", None) is None:
+        return False
+    published = getattr(delivery, "published_render_fingerprint", None)
+    current = render_fingerprint(job) if job is not None else recorded_render_fingerprint(delivery)
+    if published and current and published != current:
+        return True
+    return has_unpublished_changes(delivery)
+
+
+def remember_published_render(delivery, fingerprint: str | None) -> None:
+    """El corte que acabamos de publicar es el render vigente de esta fila.
+
+    ``note_latest_render`` sólo toca entregas que ya tienen ese ``job_id``.
+    Reemplazar el job de una fila del portal (o publicar encima de un
+    fingerprint anotado del corte anterior) dejaba
+    ``file_sizes._latest_render_fingerprint`` viejo. El portal, cuando no
+    puede ver el job, comparaba contra eso y dejaba «Corrección sin
+    publicar» para siempre, incluso después de publicar de nuevo.
+    """
+    if delivery is None or not fingerprint:
+        return
+    sizes = dict(getattr(delivery, "file_sizes", None) or {})
+    if sizes.get(LATEST_RENDER_FINGERPRINT_KEY) == fingerprint:
+        return
+    sizes[LATEST_RENDER_FINGERPRINT_KEY] = fingerprint
+    delivery.file_sizes = sizes
+
+
+def note_latest_render(job_id: str) -> int:
+    """Record the current render identity on the portal delivery rows.
+
+    Does not publish and does not clear stale flags. Best-effort: a portal
+    database that is down must not fail the render that just finished.
+    """
+    try:
+        from database import Delivery, Job, SessionLocal, scoped_deliveries_db
+
+        if _refuse_local_deliveries_fallback("note_latest_render", job_id):
+            return 0
+        with SessionLocal() as db:
+            job = db.query(Job).filter(Job.job_id == job_id).first()
+            if job is None:
+                return 0
+            fingerprint = render_fingerprint(job)
+        with scoped_deliveries_db() as ddb:
+            rows = (
+                ddb.query(Delivery)
+                .filter(Delivery.job_id == job_id)
+                .filter(Delivery.removed_at.is_(None))
+                .all()
+            )
+            noted = 0
+            for row in rows:
+                sizes = dict(row.file_sizes or {})
+                if sizes.get(LATEST_RENDER_FINGERPRINT_KEY) == fingerprint:
+                    continue
+                sizes[LATEST_RENDER_FINGERPRINT_KEY] = fingerprint
+                row.file_sizes = sizes
+                noted += 1
+            if noted:
+                ddb.commit()
+            return noted
+    except Exception as exc:
+        logger.warning("[DELIVERY] could not record render identity for job=%s: %s", job_id, exc)
+        return 0
+
+
+def load_jobs_by_id(job_ids, jobs_db) -> dict:
+    """Jobs for a portal listing. Local first, then the peer environment.
+
+    UMG campaigns are rendered where the operator works; the portal reads
+    the other database. Comparing freshness only against the portal's own
+    jobs misses exactly those rows.
+    """
+    from types import SimpleNamespace
+
+    from database import Job, peer_session
+
+    def identity(job):
+        # Detach from the session: the listing rolls the transaction back
+        # before it signs files, and a peer session is closed immediately.
+        previous = job.previous_versions if isinstance(job.previous_versions, list) else []
+        return SimpleNamespace(
+            job_id=job.job_id,
+            edit_count=job.edit_count,
+            previous_versions=list(previous),
+            completed_at=job.completed_at,
+        )
+
+    found = {}
+    ids = [job_id for job_id in dict.fromkeys(job_ids) if job_id]
+    if not ids:
+        return found
+    if jobs_db is not None:
+        for job in jobs_db.query(Job).filter(Job.job_id.in_(ids)).all():
+            found[job.job_id] = identity(job)
+    missing = [job_id for job_id in ids if job_id not in found]
+    if not missing:
+        return found
+    peer = peer_session()
+    if peer is None:
+        return found
+    try:
+        for job in peer.query(Job).filter(Job.job_id.in_(missing)).all():
+            found[job.job_id] = identity(job)
+    except Exception as exc:
+        logger.warning("[DELIVERY] peer job lookup skipped: %s", exc)
+    finally:
+        peer.close()
+    return found
+
+
+def has_unpublished_changes(delivery) -> bool:
+    """Whether the delivery is waiting for an edit or its publication."""
+    return (
+        delivery.stale_since is not None
+        and delivery.stale_reason in STALE_IN_FLIGHT
+    )
 
 
 def needs_publish(job, delivery) -> bool:

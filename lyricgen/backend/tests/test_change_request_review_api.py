@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -211,7 +212,31 @@ def _human_publication_body(client, admin_token, request):
             'confirmed_published_review': True, 'confirmed_items': 1}
 
 
-@pytest.mark.parametrize('problem', ['older_save', 'newer_document', 'art_track', 'later_request', 'prores', 'text'])
+@pytest.mark.parametrize('working_cut', ['edit_marked', 'rendered'])
+def test_cannot_close_request_against_older_snapshot_with_correction_pending(
+        client, admin_token, manual_request, db, working_cut):
+    job, _, request, delivery = _published_without_ticking(client, admin_token, manual_request, db)
+    body = _human_publication_body(client, admin_token, request)
+    delivery.content_updated_at = request.submitted_at - timedelta(minutes=5)
+    db.commit()
+    if working_cut == 'edit_marked':
+        delivery.stale_since = request.submitted_at + timedelta(minutes=1)
+        delivery.stale_reason = 'editing'
+    else:
+        job.edit_count += 1
+    db.commit()
+
+    listed = client.get(f'/admin/change-requests?status=all&change_request_id={request.id}&limit=1',
+                        headers=auth(admin_token)).json()['items'][0]
+    assert listed['published_review'] is None
+    response = client.post(f'/admin/change-requests/{request.id}/confirm-publication',
+                           headers=auth(admin_token), json=body)
+    assert response.status_code == 409, response.text
+    db.refresh(request)
+    assert request.resolved_at is None
+
+
+@pytest.mark.parametrize('problem', ['older_save', 'newer_document', 'art_track', 'prores', 'text'])
 def test_human_can_resolve_one_reviewed_publication_despite_automatic_evidence(
         client, admin_token, manual_request, db, monkeypatch, problem):
     from database import AuditLog, EditorVersion
@@ -225,10 +250,13 @@ def test_human_can_resolve_one_reviewed_publication_despite_automatic_evidence(
     if problem == 'art_track':
         job.render_params = {'art_track': True}
         db.delete(document)
-    if problem == 'later_request': request.submitted_at = datetime.now(timezone.utc) + timedelta(minutes=5)
     if problem == 'prores':
         job.s3_keys = {'video': 'working-video', 'short': 'working-short'}
         job.previous_versions = [{'archived_at': datetime.now(timezone.utc).isoformat()}]
+        # previous_versions moves the render fingerprint. The case under test
+        # is a missing master, not an unpublished correction: the published
+        # cut is this render.
+        delivery.published_render_fingerprint = render_fingerprint(job)
     if problem == 'text':
         monkeypatch.setenv('CHANGE_REQUEST_PUBLISH_GUARD_ENABLED', '1')
         request.comment = '0:00 Texto distinto al pedido publicado'
@@ -285,7 +313,11 @@ def test_human_publication_receipt_rejects_changed_request_or_cut(
     response = client.post(f'/admin/change-requests/{request.id}/confirm-publication',
                            headers=auth(admin_token), json=body)
     assert response.status_code == 409, response.text
-    assert response.json()['detail']['code'] == 'published_review_changed'
+    code = response.json()['detail']['code']
+    if changed in ('fingerprint', 'render'):
+        assert code == 'publication_render_mismatch'
+    else:
+        assert code == 'published_review_changed'
     db.expire_all()
     assert request.resolved_at is None
 
@@ -456,3 +488,96 @@ def test_manual_text_review_keeps_admin_permission(client, admin_token, user_tok
     assert response.status_code == 403
     db.expire_all()
     assert cr.resolved_at is None
+
+
+def test_publication_close_refuses_a_cut_published_before_the_request(
+        client, admin_token, manual_request, db):
+    """Cerrar por publicación exige un corte posterior al pedido. El token
+    viejo no alcanza, y la fila histórica se marca sin reescribirla."""
+    _, _, request, delivery = _published_without_ticking(client, admin_token, manual_request, db)
+    body = _human_publication_body(client, admin_token, request)
+    note = request.resolution_note
+    request.submitted_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    db.commit()
+    listed = client.get(f'/admin/change-requests?status=all&change_request_id={request.id}&limit=1',
+                        headers=auth(admin_token)).json()['items'][0]
+    assert listed['published_review'] is None
+    response = client.post(f'/admin/change-requests/{request.id}/confirm-publication',
+                           headers=auth(admin_token), json=body)
+    assert response.status_code == 409, response.text
+    assert response.json()['detail']['code'] == 'published_before_request'
+    db.expire_all()
+    assert request.resolved_at is None
+
+    request.resolved_at = datetime.now(timezone.utc)
+    request.resolution_source = 'publication'
+    request.resolution_note = '.'
+    request.resolved_by_revision = delivery.published_revision
+    db.commit()
+    flagged = client.get(f'/admin/change-requests?status=all&change_request_id={request.id}&limit=1',
+                         headers=auth(admin_token)).json()['items'][0]
+    assert flagged['closure_predates_request'] is True
+    assert flagged['resolution_note'] == '.'
+    assert note is None
+
+
+def test_publication_close_rejects_a_punctuation_reason(client, admin_token, manual_request, db):
+    _, _, request, _ = _published_without_ticking(client, admin_token, manual_request, db)
+    body = _human_publication_body(client, admin_token, request)
+    body['publication_review_reason'] = '.'
+    response = client.post(f'/admin/change-requests/{request.id}/confirm-publication',
+                           headers=auth(admin_token), json=body)
+    assert response.status_code == 422, response.text
+    assert response.json()['detail']['code'] == 'resolution_reason_insubstantial'
+    db.expire_all()
+    assert request.resolved_at is None
+
+
+def test_no_change_close_is_separate_and_needs_a_real_reason(client, admin_token, manual_request, db):
+    job, document, request, _ = _published_without_ticking(client, admin_token, manual_request, db)
+    request.comment = 'No me figura el cartel verde de "Aprobar"'
+    db.commit()
+    required = {'reviewed_render_fingerprint': render_fingerprint(job),
+                'reviewed_editor_revision': document.revision, 'no_change_required': True}
+    junk = client.post(f'/admin/change-requests/{request.id}/confirm-publication',
+                       headers=auth(admin_token), json={**required, 'publication_review_reason': 'n'})
+    assert junk.status_code == 422, junk.text
+    assert junk.json()['detail']['code'] == 'resolution_reason_insubstantial'
+    db.expire_all()
+    assert request.resolved_at is None
+
+    reason = 'El pedido habla del cartel del portal; el video publicado no necesita otro corte.'
+    closed = client.post(f'/admin/change-requests/{request.id}/confirm-publication',
+                         headers=auth(admin_token),
+                         json={**required, 'publication_review_reason': reason})
+    assert closed.status_code == 200, closed.text
+    assert closed.json()['no_change_required'] is True
+    assert closed.json()['resolved_by_revision'] is None
+    db.expire_all()
+    assert request.resolution_source == 'no_change_required'
+    assert request.resolved_by_revision is None
+    assert reason in request.resolution_note
+
+
+def test_publication_close_checks_the_lyrics_published_not_a_later_editor_save(
+        client, admin_token, manual_request, db):
+    from database import EditorVersion
+    job, document, request, delivery = _published_without_ticking(client, admin_token, manual_request, db)
+    request.comment = '0:01 Quiero soñar contigo esta noche'
+    later = document.revision + 50
+    db.add(EditorVersion(
+        id=str(uuid.uuid4()), job_id=job.job_id, tenant_id=job.tenant_id, revision=later,
+        segments=[{'start': 0, 'end': 3, 'text': 'Quiero soñar contigo esta noche'}],
+        reason='test', is_approved=True,
+        created_at=delivery.content_updated_at + timedelta(minutes=5),
+    ))
+    db.commit()
+    body = _human_publication_body(client, admin_token, request)
+    response = client.post(f'/admin/change-requests/{request.id}/confirm-publication',
+                           headers=auth(admin_token), json=body)
+    assert response.status_code == 409, response.text
+    detail = response.json()['detail']
+    assert detail['code'] == 'change_request_points_unverified'
+    assert detail['verification']['revision'] != later
+    db.expire_all()
+    assert request.resolved_at is None
