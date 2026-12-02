@@ -1405,6 +1405,10 @@ def approve_campaign_lyrics(
             EditorDocument.job_id == job.job_id,
             EditorDocument.tenant_id == job.tenant_id,
         ).with_for_update().first()
+        recovered_reference = None
+        recovery_reason = "reference_recovery_machine_evidence_missing"
+        recovery_source = "editor_document.machine_evidence"
+        recovery_source_job_id = job.job_id
         if document_for_recovery is not None:
             from reference_hypothesis import recover_from_machine_evidence
             recovered_reference, recovery_reason = recover_from_machine_evidence(
@@ -1413,8 +1417,6 @@ def approve_campaign_lyrics(
                 audio_sha256=str(job.input_audio_sha256 or ""),
                 audio_revision=int(job.audio_revision or 0),
             )
-            recovery_source = "editor_document.machine_evidence"
-            recovery_source_job_id = job.job_id
             # Historical variants have no machine snapshot of their own. A
             # post-render human approval may reuse the parent's immutable
             # full-audio evidence only for the exact same tenant/audio/revision.
@@ -1449,31 +1451,67 @@ def approve_campaign_lyrics(
                     )
                     recovery_source = "parent_editor_document.machine_evidence"
                     recovery_source_job_id = parent.job_id
-            if recovered_reference is not None:
-                quality["reference_hypothesis"] = recovered_reference
-                quality.pop("reference_hypothesis_unavailable", None)
-                quality.pop("manual_full_review_required", None)
+        if recovered_reference is not None:
+            quality["reference_hypothesis"] = recovered_reference
+            quality.pop("reference_hypothesis_unavailable", None)
+            quality.pop("manual_full_review_required", None)
+            job.transcription_quality = quality
+            db.add(AuditLog(
+                user_id=current_user["id"],
+                action="batch.reference_hypothesis_recovered",
+                detail={
+                    "campaign_id": campaign.id,
+                    "job_id": job.job_id,
+                    "audio_revision": int(job.audio_revision or 0),
+                    "segments_revision": int(job.segments_revision or 0),
+                    "reference_sha256": recovered_reference["reference_sha256"],
+                    "source": recovery_source,
+                    "source_job_id": recovery_source_job_id,
+                },
+            ))
+        elif (
+            document_for_recovery is None
+            or document_for_recovery.machine_evidence is None
+        ):
+            # No immutable evidence to recover. Bind the same unavailable
+            # marker the transcription worker writes, to THIS sha/revision,
+            # and let the human review every line. Do not enqueue generation
+            # here: approval is about to attest the marker, and a late
+            # hypothesis must not replace a review already in this request.
+            from reference_hypothesis import autofill_unavailable_reference
+            quality, wrote = autofill_unavailable_reference(
+                quality,
+                audio_sha256=str(job.input_audio_sha256 or ""),
+                audio_revision=int(job.audio_revision or 0),
+            )
+            if wrote:
                 job.transcription_quality = quality
                 db.add(AuditLog(
                     user_id=current_user["id"],
-                    action="batch.reference_hypothesis_recovered",
+                    action="batch.reference_hypothesis_autofilled_unavailable",
                     detail={
                         "campaign_id": campaign.id,
                         "job_id": job.job_id,
+                        "audio_sha256": str(job.input_audio_sha256 or ""),
                         "audio_revision": int(job.audio_revision or 0),
                         "segments_revision": int(job.segments_revision or 0),
-                        "reference_sha256": recovered_reference["reference_sha256"],
-                        "source": recovery_source,
-                        "source_job_id": recovery_source_job_id,
+                        "reference_sha256": quality["reference_hypothesis"]["reference_sha256"],
+                        "manual_full_review_required": True,
+                        "source": "build_unavailable",
                     },
                 ))
             else:
-                # The existing fail-closed binding check below remains
-                # authoritative. Log the private reason for operator repair.
                 logger.warning(
-                    "Batch reference recovery refused job=%s reason=%s",
+                    "Batch reference autofill refused job=%s reason=%s",
                     job.job_id, recovery_reason,
                 )
+        else:
+            # Evidence exists but is not a recoverable full-audio hypothesis.
+            # Leave it fail-closed; do not paint over a bad snapshot.
+            logger.warning(
+                "Batch reference recovery refused job=%s reason=%s",
+                job.job_id, recovery_reason,
+            )
     # Server-side language/discrepancy gate (same contract as /approve and the
     # reload serializers). Recomputed from persisted segments + reference so an
     # old client cannot approve output that diverges from its own audio-derived

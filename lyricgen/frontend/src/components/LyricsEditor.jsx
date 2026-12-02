@@ -5315,7 +5315,7 @@ export default function LyricsEditor({
           </p>
           {referenceUnavailable ? (
             <p className="mt-3 rounded-lg bg-red-500/10 p-3 text-xs text-red-200 ring-1 ring-red-500/25">
-              No hubo hipótesis automática. Esta canción requiere revisión manual completa.
+              No hay hipótesis automática para este audio. Revisá todas las líneas contra la canción antes de aprobar.
             </p>
           ) : referenceLyrics ? (
             <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-black/20 p-3 text-xs leading-5 text-ink-secondary">{referenceLyrics}</pre>
