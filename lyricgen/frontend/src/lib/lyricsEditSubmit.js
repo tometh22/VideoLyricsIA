@@ -86,7 +86,7 @@ export function translateBackendError(raw, t) {
     raw === "reference_hypothesis_missing"
     || (raw && typeof raw === "object" && raw.code === "reference_hypothesis_missing")
   ) {
-    return "No encontramos una referencia de audio válida para confirmar esta canción. La revisión quedó guardada; volvé a abrirla y, si continúa, pedí una reparación técnica.";
+    return "No hay una referencia automática ligada a este audio. Revisá todas las líneas contra la canción y volvé a aprobar.";
   }
   if (
     raw === "reference_hypothesis_invalid"
