@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8"><title>PoC portal</title>
+<h1>PoC portal (umg.genly.test)</h1>
+<p id="auth">autorizando…</p>
+<a id="dl" href="#">Descargar ProRes</a>
+<script>
+// En producción el grant lo firma la API del portal (POST /api/deliveries/{id}/download-grant)
+// con el mismo secreto que el Worker; acá lo emite la ruta /dev/grant del Worker local.
+const DL = 'http://dl.genly.test:8787';
+async function renew() {
+  const g = await (await fetch(DL + '/dev/grant?p=chile')).json();
+  const r = await fetch(DL + '/auth', { method: 'POST', credentials: 'include', body: g.grant });
+  document.getElementById('auth').textContent = r.ok ? 'auth ok ' + new Date().toISOString() : 'auth error ' + r.status;
+  return r.ok;
+}
+window.renew = renew;
+const params = new URLSearchParams(location.search);
+document.getElementById('dl').href = DL + '/d/' + params.get('loc') + '/' + encodeURIComponent('Myriam_Hernández_-_Quiero_Saber.mov');
+renew();
+// Renovación periódica mientras el portal está abierto (en prod p. ej. cada 5 min con TTL de 15).
+if (params.get('every')) setInterval(renew, Number(params.get('every')) * 1000);
+</script>
