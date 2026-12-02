@@ -204,10 +204,12 @@ def get_db():
 # las escrituras/lecturas de deliveries pueden rutearse a una DB externa
 # (la de prod) vía DELIVERIES_DATABASE_URL.
 #
-# Solo se activa si la env var está seteada (staging). Sin ella,
+# Solo se activa si la env var está seteada. Sin ella,
 # DeliveriesSessionLocal ES SessionLocal y get_deliveries_db es idéntico a
-# get_db → prod y dev quedan byte-a-byte iguales que hoy. NO se corre
-# create_all contra este engine: la DB externa (prod) es dueña de su schema.
+# get_db → prod y dev de una sola base quedan igual que hoy. Un proceso que
+# publica a un portal externo lo declara con REQUIRE_EXTERNAL_DELIVERIES_DB
+# y, si falta la URL, no cae a la tabla local. NO se corre create_all contra
+# este engine: la DB externa es dueña de su schema.
 DELIVERIES_DATABASE_URL = os.environ.get("DELIVERIES_DATABASE_URL", "").strip()
 DELIVERIES_DATABASE_URL = _normalize_postgres_driver(DELIVERIES_DATABASE_URL)
 
@@ -217,9 +219,12 @@ DELIVERIES_DATABASE_URL = _normalize_postgres_driver(DELIVERIES_DATABASE_URL)
 # scripts/migrate_deliveries_staging_to_prod.py con DEST_ADMIN_USER_ID).
 _DELIVERIES_ADDED_BY = os.environ.get("DELIVERIES_ADDED_BY_USER_ID")
 
-if DELIVERIES_DATABASE_URL:
-    deliveries_engine = create_engine(
-        DELIVERIES_DATABASE_URL,
+def _deliveries_engine_for(url: str):
+    """Engine de la DB que lee el portal. SQLite no acepta los args de Postgres."""
+    if url.startswith("sqlite"):
+        return create_engine(url)
+    return create_engine(
+        url,
         # Pool chico: es cross-project (staging→prod, conexión pública) y de
         # bajo volumen (un puñado de clicks/día). No inflar el pool de prod.
         pool_size=int(os.environ.get("DELIVERIES_DB_POOL_SIZE", "1")),
@@ -230,6 +235,10 @@ if DELIVERIES_DATABASE_URL:
         echo=os.environ.get("SQL_ECHO", "").lower() == "true",
         connect_args=_build_pg_connect_args(),
     )
+
+
+if DELIVERIES_DATABASE_URL:
+    deliveries_engine = _deliveries_engine_for(DELIVERIES_DATABASE_URL)
     DeliveriesSessionLocal = sessionmaker(
         bind=deliveries_engine, autoflush=False, expire_on_commit=False
     )
@@ -237,11 +246,44 @@ else:
     deliveries_engine = None
     DeliveriesSessionLocal = SessionLocal  # fallback: idéntico a hoy
 
+# URL con la que se armó DeliveriesSessionLocal. ensure_deliveries_binding
+# no toca el nombre si no cambió: los tests reemplazan la sessionmaker y
+# un rebind incondicional se la pisaría.
+_deliveries_url_bound = DELIVERIES_DATABASE_URL
+
+
+def ensure_deliveries_binding() -> None:
+    """Relee DELIVERIES_DATABASE_URL y apunta la sesión del portal ahí.
+
+    El bind de arriba ocurre al importar el módulo. Un worker que importa
+    database antes de tener la env (o la carga después) se quedaba para
+    siempre en SessionLocal y campaign_bulk insertaba filas en la tabla
+    local, que el portal no lee. Si la URL no cambió, no hace nada.
+    """
+    global DELIVERIES_DATABASE_URL, deliveries_engine, DeliveriesSessionLocal, _deliveries_url_bound
+    url = _normalize_postgres_driver(os.environ.get("DELIVERIES_DATABASE_URL", "").strip())
+    if url == _deliveries_url_bound:
+        return
+    previous = deliveries_engine if deliveries_engine is not None and deliveries_engine is not engine else None
+    DELIVERIES_DATABASE_URL = url
+    if url:
+        deliveries_engine = _deliveries_engine_for(url)
+        DeliveriesSessionLocal = sessionmaker(
+            bind=deliveries_engine, autoflush=False, expire_on_commit=False
+        )
+    else:
+        deliveries_engine = None
+        DeliveriesSessionLocal = SessionLocal
+    _deliveries_url_bound = url
+    if previous is not None:
+        previous.dispose()
+
 
 def get_deliveries_db():
     """FastAPI dependency: sesión para las tablas del portal (deliveries /
     delivery_change_requests). Ruta a la DB externa si DELIVERIES_DATABASE_URL
     está seteada; si no, es la sesión local de siempre."""
+    ensure_deliveries_binding()
     db = DeliveriesSessionLocal()
     try:
         yield db
@@ -256,6 +298,107 @@ def deliveries_added_by(default_user_id):
     if DELIVERIES_DATABASE_URL and _DELIVERIES_ADDED_BY:
         return int(_DELIVERIES_ADDED_BY)
     return default_user_id
+
+
+class PortalDeliveriesUnconfigured(RuntimeError):
+    """campaign_bulk iba a escribir la tabla local que el portal no lee."""
+
+
+def _truthy_env(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def portal_deliveries_required() -> bool:
+    """True sólo si este proceso declara portal externo y no puede caer a local.
+
+    La API de producción (una sola base, genly_prd) tiene
+    DELIVERIES_ADDED_BY_USER_ID y no tiene DELIVERIES_DATABASE_URL. Ese
+    mapeo no exige otra base: sin URL, deliveries_added_by usa el usuario
+    local. Rechazar campaign_bulk por tener el mapeo rompería las
+    publicaciones de prod. El único interruptor es
+    REQUIRE_EXTERNAL_DELIVERIES_DB. Tampoco se infiere del nombre del entorno.
+    """
+    return _truthy_env("REQUIRE_EXTERNAL_DELIVERIES_DB")
+
+
+def deliveries_destination() -> dict:
+    """Base/host que va a recibir la escritura, sin usuario ni clave.
+
+    El receipt de campaign_bulk tiene que decir a qué base fue, no sólo el
+    delivery_id: el mismo número existe en la tabla local y en la del portal.
+    """
+    from urllib.parse import unquote, urlparse
+
+    ensure_deliveries_binding()
+    external = bool(DELIVERIES_DATABASE_URL)
+    raw = DELIVERIES_DATABASE_URL or os.environ.get("DATABASE_URL", "") or ""
+    if raw.startswith("sqlite"):
+        path = unquote(raw.split("sqlite:///", 1)[-1] if "sqlite:///" in raw else raw)
+        name = path.rsplit("/", 1)[-1] or "sqlite"
+        return {"mode": "external" if external else "local", "host": "sqlite", "database": name}
+    parsed = urlparse(raw)
+    return {
+        "mode": "external" if external else "local",
+        "host": parsed.hostname or "local",
+        "database": (parsed.path or "").lstrip("/") or None,
+    }
+
+
+def warn_deliveries_destination(queue_names) -> str | None:
+    """Avisa al arrancar si este worker no puede escribir el portal.
+
+    campaign_control publica. interactive, batch_render y quality no la
+    consumen, pero sí marcan frescura (stale / fingerprint del render) y
+    usan la misma regla: con portal externo exigido y sin URL, no escriben
+    la tabla local. Devuelve un código para tests, o None si el destino
+    está bien (URL presente, o una sola base legítima).
+    """
+    import logging
+
+    log = logging.getLogger(__name__)
+    names = list(queue_names or [])
+    ensure_deliveries_binding()
+    if DELIVERIES_DATABASE_URL:
+        if "campaign_control" in names:
+            dest = deliveries_destination()
+            log.info(
+                "[WORKER] campaign_control writes deliveries to %s/%s (%s)",
+                dest.get("host"), dest.get("database"), dest.get("mode"),
+            )
+        return None
+    if not portal_deliveries_required():
+        if "campaign_control" in names:
+            log.info("[WORKER] campaign_control uses the local database (jobs and deliveries share it)")
+        return None
+    if "campaign_control" in names:
+        log.critical(
+            "[WORKER] campaign_control requires DELIVERIES_DATABASE_URL; "
+            "publishes will fail instead of writing the local deliveries table"
+        )
+        return "portal_deliveries_database_unconfigured"
+    log.error(
+        "[WORKER] queues=%s require an external deliveries database but "
+        "DELIVERIES_DATABASE_URL is unset; freshness writes will be skipped",
+        ",".join(names),
+    )
+    return "freshness_writes_skipped"
+
+
+def open_campaign_deliveries():
+    """Sesión de campaign_bulk. Nunca un fallback silencioso a la base local.
+
+    Si la URL está, se usa aunque database se haya importado antes de tenerla.
+    Si no está y este proceso exige portal externo, levanta
+    PortalDeliveriesUnconfigured en vez de insertar una fila que el portal
+    no va a mostrar. Una sola base (prod/dev sin el flag) sigue siendo local.
+    """
+    ensure_deliveries_binding()
+    if not DELIVERIES_DATABASE_URL and portal_deliveries_required():
+        raise PortalDeliveriesUnconfigured(
+            "campaign_bulk no puede publicar: falta DELIVERIES_DATABASE_URL "
+            "y este proceso no debe caer a la base local. El portal lee otra base."
+        )
+    return DeliveriesSessionLocal()
 
 
 # ── Peer environment DB (read-only, para atribución de costos) ────────────
@@ -363,6 +506,7 @@ def scoped_deliveries_db():
     el pool entero, una sola sesión colgada rompe chequeos de salud y tests
     de fuga que no tienen nada que ver con el endpoint culpable. Usar esto en
     vez de abrir la sesión a mano."""
+    ensure_deliveries_binding()
     db = DeliveriesSessionLocal()
     try:
         yield db

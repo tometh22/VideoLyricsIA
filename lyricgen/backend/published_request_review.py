@@ -4,7 +4,6 @@ import json
 
 
 def review_context(job, delivery, request):
-    from change_request_workflow import timestamp
     from delivery_freshness import has_unpublished_changes, needs_publish, render_fingerprint
     from delivery_snapshots import portal_key
 
@@ -22,12 +21,19 @@ def review_context(job, delivery, request):
         # A legacy mutable key with no current render identity cannot be
         # presented as the particular published revision being reviewed.
         return None
-    published_at = timestamp(delivery.content_updated_at or delivery.added_at)
-    submitted_at = timestamp(request.submitted_at)
-    if (published_at and submitted_at and published_at < submitted_at
-            and (has_unpublished_changes(delivery) or needs_publish(job, delivery))):
-        # When a correction is pending, a snapshot that predates the
-        # request cannot stand in for the cut the operator just prepared.
+    # The closure attests the file the client can download. A newer done
+    # render (different fingerprint) or an in-flight edit means that file
+    # is not the cut under review, even when the publication is newer than
+    # the request — the date check used to miss that case.
+    if (has_unpublished_changes(delivery) or needs_publish(job, delivery)
+            or render_fingerprint(job) != delivery.published_render_fingerprint):
+        return None
+    # A publication close has to name a cut published AFTER the request.
+    # An older snapshot, even with the same fingerprint, does not attend it.
+    from change_request_workflow import timestamp
+    published_at = timestamp(getattr(delivery, "content_updated_at", None))
+    submitted_at = timestamp(getattr(request, "submitted_at", None))
+    if published_at is None or submitted_at is None or published_at < submitted_at:
         return None
     # This is a concurrency receipt, not authorization. In pointer/legacy
     # mode the working render can change the published bytes, so bind it too.
