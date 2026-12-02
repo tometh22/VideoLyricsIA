@@ -14279,6 +14279,14 @@ async def restore_audio(
             "value": job.audio_revision,
         }],
     })
+    from reference_hypothesis import OUTCOME_UNAVAILABLE, install_bound_reference
+    quality, reference_outcome = install_bound_reference(
+        quality,
+        audio_sha256=str(audio_sha256 or ""),
+        audio_revision=int(job.audio_revision or 0),
+        source_version={"installed_by": "source_audio_replaced"},
+    )
+    reference_generation_requested = reference_outcome == OUTCOME_UNAVAILABLE
     job.transcription_quality = quality
     from database import EditorDocument
     document = db.query(EditorDocument).filter(
@@ -14317,6 +14325,22 @@ async def restore_audio(
         segments=segment_rows, quality=quality, reason="source_audio_restored",
     )
     db.commit()
+
+    if reference_generation_requested:
+        try:
+            from reference_generation import enqueue_reference_generation
+            enqueue_reference_generation(
+                job_id,
+                audio_sha256=str(audio_sha256 or ""),
+                audio_revision=int(job.audio_revision or 0),
+                artist=str(job.artist or ""),
+                title=str(job.song_title or ""),
+                workload_class=str(job.workload_class or "interactive"),
+            )
+        except Exception:
+            logger.warning(
+                "[RESTORE-AUDIO] reference generation not queued job=%s", job_id,
+            )
 
     try:
         storage.delete_object(f"waveform/{job_id}.json")
@@ -14985,6 +15009,14 @@ async def create_pilot_test_copy(
     test_copy.input_audio_sha256 = source.input_audio_sha256
     test_copy.input_audio_etag = source.input_audio_etag
     test_copy.audio_revision = source.audio_revision
+    from reference_hypothesis import ensure_job_reference
+    source_quality = source.transcription_quality if isinstance(source.transcription_quality, dict) else {}
+    ensure_job_reference(
+        test_copy,
+        donor=source_quality.get("reference_hypothesis"),
+        enqueue=False,
+        source_version={"installed_by": "pilot_test_copy"},
+    )
     test_copy.segments_json = baseline
     test_copy.segments_revision = 0
     test_copy.machine_snapshot_required = False
@@ -20902,6 +20934,23 @@ async def create_variant(
         parent_job_id=parent.job_id,
         campaign_id=parent.campaign_id,
     )
+    from reference_hypothesis import ensure_job_reference, valid_audio_identity
+    parent_sha = str(parent.input_audio_sha256 or "")
+    parent_revision = int(parent.audio_revision or 0)
+    if valid_audio_identity(parent_sha, parent_revision):
+        # Same bytes as the parent: copy a hypothesis only when it already
+        # binds to that SHA and revision. Do not enqueue a second Gemini
+        # pass for a render-only variant.
+        new_job.input_audio_sha256 = parent.input_audio_sha256
+        new_job.input_audio_etag = parent.input_audio_etag
+        new_job.audio_revision = parent_revision
+        parent_quality = parent.transcription_quality if isinstance(parent.transcription_quality, dict) else {}
+        ensure_job_reference(
+            new_job,
+            donor=parent_quality.get("reference_hypothesis"),
+            enqueue=False,
+            source_version={"installed_by": "job_variant"},
+        )
     db.add(new_job)
     db.add(AuditLog(
         user_id=current_user["id"],

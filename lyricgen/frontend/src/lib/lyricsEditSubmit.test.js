@@ -127,8 +127,8 @@ describe("translateBackendError", () => {
       { code: "reference_hypothesis_missing" },
       () => null,
     );
-    expect(out).toMatch(/referencia de audio válida/);
-    expect(out).toMatch(/revisión quedó guardada/);
+    expect(out).toMatch(/Revisá todas las líneas/);
+    expect(out).not.toMatch(/reparación técnica/);
   });
 
   it("retries only editor conflicts and exposes other campaign 409 errors", () => {
@@ -138,7 +138,8 @@ describe("translateBackendError", () => {
       () => null,
     );
     expect(missing.reason).toBe("http-409");
-    expect(missing.message).toMatch(/referencia de audio válida/);
+    expect(missing.message).toMatch(/Revisá todas las líneas/);
+    expect(missing.message).not.toMatch(/reparación técnica/);
 
     const revision = campaignApprovalFailure(
       { status: 409 },
