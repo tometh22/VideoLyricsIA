@@ -173,6 +173,49 @@ def test_campaign_bulk_fails_instead_of_falling_back_to_the_local_database(
         assert item.error_code == "portal_deliveries_database_unconfigured"
 
 
+def test_production_api_with_added_by_and_no_url_publishes_locally(
+    client, admin_token, monkeypatch,
+):
+    """genly-prd-ovh-api: ADDED_BY_USER_ID, sin URL y sin el flag.
+
+    Prod es una sola base. El mapeo de autor no puede rechazar campaign_bulk.
+    """
+    import art_track_campaigns as atc
+
+    monkeypatch.setenv("BATCH_CAMPAIGN_ENABLED", "1")
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("DELIVERIES_ADDED_BY_USER_ID", "62")
+    monkeypatch.delenv("DELIVERIES_DATABASE_URL", raising=False)
+    monkeypatch.delenv("REQUIRE_EXTERNAL_DELIVERIES_DB", raising=False)
+    campaign = _campaign_for(client, admin_token, "Prod una base")
+    job_id = _seed_campaign_job(campaign, s3_keys={
+        "video": "t/j/lyric_video.mp4", "short": "t/j/short.mp4",
+        "thumbnail": "t/j/thumbnail.jpg",
+    })
+    operation = _run_bulk_delivery(
+        client, admin_token, campaign.id, "prd-ovh-api-" + uuid.uuid4().hex,
+    )
+    with (
+        patch.object(atc.storage, "is_enabled", return_value=True),
+        patch.object(atc.storage, "object_exists", return_value=True),
+        patch("delivery_snapshots.copy_snapshot", return_value={
+            "video": "pinned/video.mp4", "short": "pinned/short.mp4",
+            "thumbnail": "pinned/thumb.jpg",
+        }),
+    ):
+        result = atc.process_delivery_batch(operation)
+    assert result["sent"] == 1
+    assert result["failed"] == 0
+    with SessionLocal() as local:
+        row = local.query(Delivery).filter(Delivery.job_id == job_id).one()
+        assert row.published_revision == 1
+        item = local.query(DeliveryBatchItem).filter_by(delivery_batch_id=operation).one()
+        assert item.status == "sent"
+        assert item.error_code is None
+        assert item.delivery_id == row.id
+        assert item.receipt["destination"]["mode"] == "local"
+
+
 def test_human_review_cannot_close_against_an_older_fingerprint(
     client, admin_token, manual_request, db,
 ):
@@ -376,7 +419,7 @@ def test_external_portal_is_a_flag_not_the_environment_name(monkeypatch):
     assert database.portal_deliveries_required() is True
     monkeypatch.delenv("REQUIRE_EXTERNAL_DELIVERIES_DB")
     monkeypatch.setenv("DELIVERIES_ADDED_BY_USER_ID", "62")
-    assert database.portal_deliveries_required() is True
+    assert database.portal_deliveries_required() is False
 
 
 def test_destination_identity_omits_credentials(monkeypatch):

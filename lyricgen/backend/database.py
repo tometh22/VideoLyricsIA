@@ -309,20 +309,16 @@ def _truthy_env(name: str) -> bool:
 
 
 def portal_deliveries_required() -> bool:
-    """True cuando caer a la DB local publicaría en un sitio que el portal no mira.
+    """True sólo si este proceso declara portal externo y no puede caer a local.
 
-    Producción, dev y los tests de una sola base no entran: ahí la base local
-    ES el portal y no hace falta URL. No se infiere del nombre del entorno
-    (staging/production): el proceso que publica a un portal externo tiene
-    que decirlo con REQUIRE_EXTERNAL_DELIVERIES_DB. DELIVERIES_ADDED_BY_USER_ID
-    también lo exige, porque mapear el autor sólo tiene sentido si la base
-    de entregas es otra.
+    La API de producción (una sola base, genly_prd) tiene
+    DELIVERIES_ADDED_BY_USER_ID y no tiene DELIVERIES_DATABASE_URL. Ese
+    mapeo no exige otra base: sin URL, deliveries_added_by usa el usuario
+    local. Rechazar campaign_bulk por tener el mapeo rompería las
+    publicaciones de prod. El único interruptor es
+    REQUIRE_EXTERNAL_DELIVERIES_DB. Tampoco se infiere del nombre del entorno.
     """
-    if _truthy_env("REQUIRE_EXTERNAL_DELIVERIES_DB"):
-        return True
-    if os.environ.get("DELIVERIES_ADDED_BY_USER_ID", "").strip():
-        return True
-    return False
+    return _truthy_env("REQUIRE_EXTERNAL_DELIVERIES_DB")
 
 
 def deliveries_destination() -> dict:
