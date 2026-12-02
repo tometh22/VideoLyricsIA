@@ -104,9 +104,36 @@ def test_ready_download_resolves_current_cut(client, delivery, db, monkeypatch):
     sign = Mock(return_value="https://download/current.mov")
     monkeypatch.setattr("storage.generate_signed_url", sign)
     response = client.post(f"/api/deliveries/{delivery.id}/download/umg_master", headers=HEADERS)
-    assert response.json() == {"status": "ready", "url": "https://download/current.mov"}
+    assert response.json() == {"status": "ready", "url": "https://download/current.mov", "expires_in": 6 * 3600}
     assert response.headers["cache-control"] == "private, no-store"
     assert sign.call_args.args == ("current.mov",)
+    assert sign.call_args.kwargs["expiry_seconds"] == 6 * 3600
+
+
+@pytest.mark.parametrize("file_type,expected", [("umg_master", 6 * 3600), ("umg_short", 6 * 3600), ("video", 1800), ("short", 1800), ("thumbnail", 1800)])
+def test_only_prores_links_get_the_long_window(client, delivery, db, monkeypatch, file_type, expected):
+    monkeypatch.delenv("PRORES_DOWNLOAD_URL_TTL_SECONDS", raising=False)
+    monkeypatch.delenv("PORTAL_DOWNLOAD_URL_TTL_SECONDS", raising=False)
+    delivery.file_types = [*delivery.file_types, "umg_master", "umg_short"]
+    delivery.published_file_keys = {**delivery.published_file_keys, "umg_master": "m.mov", "umg_short": "s.mov"}
+    db.commit()
+    monkeypatch.setattr("storage.object_status", lambda _: "exists")
+    sign = Mock(return_value="https://download/signed")
+    monkeypatch.setattr("storage.generate_signed_url", sign)
+    response = client.post(f"/api/deliveries/{delivery.id}/download/{file_type}", headers=HEADERS)
+    assert response.status_code == 200, response.text
+    assert sign.call_args.kwargs["expiry_seconds"] == expected
+    assert response.json()["expires_in"] == expected
+
+
+@pytest.mark.parametrize("raw,expected", [("7200", 7200), ("", 6 * 3600), ("abc", 6 * 3600), ("5", 60), (str(30 * 24 * 3600), 7 * 24 * 3600)])
+def test_prores_link_window_is_configurable_and_bounded(monkeypatch, raw, expected):
+    import main
+    monkeypatch.setenv("PRORES_DOWNLOAD_URL_TTL_SECONDS", raw)
+    assert main._download_url_ttl_seconds("umg_master") == expected
+    assert main._download_url_ttl_seconds("umg_short") == expected
+    monkeypatch.delenv("PORTAL_DOWNLOAD_URL_TTL_SECONDS", raising=False)
+    assert main._download_url_ttl_seconds("video") == 1800
 
 
 @pytest.mark.parametrize("state,expected", [("started", "processing"), ("failed", "failed"), ("finished", "failed"), ("not_found", "not_started")])

@@ -12666,7 +12666,7 @@ async def download(
             s3_key = _s3_keys.get(file_type)
             if s3_key and storage.is_enabled():
                 url = storage.generate_signed_url(
-                    s3_key, expiry_seconds=3600,
+                    s3_key, expiry_seconds=_download_url_ttl_seconds(file_type),
                     download_filename=FILE_MAP.get(file_type),
                 )
                 if url:
@@ -21363,6 +21363,37 @@ def _deliverables_never_produced(job, missing: list[str]) -> set[str]:
         if ft in column and not column[ft]
     }
 _DELIVERY_URL_EXPIRY_S = 7 * 24 * 3600  # R2 max
+
+
+# Vencimiento de los enlaces de descarga que entrega el portal por click.
+# Un ProRes de 4–9 GB por una conexión lenta tarda más de 30 min; si la
+# conexión se corta después de que venció la firma, Chrome no puede
+# reanudar (R2 responde 403 al GET con Range) y la descarga vuelve a cero.
+# Sólo los masters ProRes reciben la ventana larga; el resto conserva 30 min.
+_PRORES_DOWNLOAD_FILE_TYPES = frozenset({"umg_master", "umg_short"})
+_SIGNED_URL_MIN_S = 60
+_SIGNED_URL_MAX_S = 7 * 24 * 3600  # máximo de SigV4 en R2
+
+
+def _env_ttl_seconds(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    try:
+        value = int(raw) if raw else default
+    except ValueError:
+        logger.warning("[DOWNLOAD] %s=%r no es un entero; uso %s s", name, raw, default)
+        value = default
+    return max(_SIGNED_URL_MIN_S, min(_SIGNED_URL_MAX_S, value))
+
+
+def _download_url_ttl_seconds(file_type: str) -> int:
+    """Vencimiento de la URL firmada de descarga directa para un tipo de archivo.
+
+    Se lee del entorno en cada llamada para que un cambio de variable no
+    requiera reiniciar procesos que no se reiniciaron juntos.
+    """
+    if file_type in _PRORES_DOWNLOAD_FILE_TYPES:
+        return _env_ttl_seconds("PRORES_DOWNLOAD_URL_TTL_SECONDS", 6 * 3600)
+    return _env_ttl_seconds("PORTAL_DOWNLOAD_URL_TTL_SECONDS", 1800)
 # No in-process cache for the deliveries listing. Railway runs the app
 # with multiple uvicorn workers (Dockerfile: --workers 2), so a per-
 # process cache silently desynced after a POST/DELETE: the writer
@@ -22918,9 +22949,10 @@ async def portal_download_file(
 
     ext = _DELIVERY_FILE_TYPES[file_type]["ext"]
     filename = f"{_delivery_safe_filename(delivery.artist_snapshot, delivery.song_title_snapshot)}.{ext}"
+    expires_in = _download_url_ttl_seconds(file_type)
     url = storage.generate_signed_url(
         key,
-        expiry_seconds=1800,
+        expiry_seconds=expires_in,
         download_filename=filename,
     )
     if not url:
@@ -22934,7 +22966,10 @@ async def portal_download_file(
         ddb, request, portal_id=portal_id, delivery=delivery,
         delivery_id=delivery_id, file_type=file_type, outcome="url_issued",
     )
-    return JSONResponse(content={"status": "ready", "url": url}, headers={"Cache-Control": "private, no-store"})
+    return JSONResponse(
+        content={"status": "ready", "url": url, "expires_in": expires_in},
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 def _prepare_portal_prores_snapshot(

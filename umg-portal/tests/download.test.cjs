@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.template.html'), 'utf8');
-const downloadCode = html.slice(html.indexOf('async function downloadDelivery('), html.indexOf('// ───── Approve / Reject'));
+const downloadCode = html.slice(html.indexOf('const DOWNLOAD_STARTED_LOCK_MS'), html.indexOf('// ───── Approve / Reject'));
 const rowCode = html.slice(html.indexOf('function renderVersionRow('), html.indexOf('// Open the same post-render editor'));
 const approvalCode = html.slice(html.indexOf('async function approveDelivery('), html.indexOf('// ───── Lightbox'));
 
@@ -13,12 +13,13 @@ function response(status, body) {
   return { status, ok: status >= 200 && status < 300, json: async () => body, headers: { get: () => null } };
 }
 
-function portal(responses) {
+function portal(responses, { timers } = {}) {
   const urls = [], requests = [], downloads = [], alerts = [];
   const context = {
-    PRORES_PREPARES: new Set(), PRORES_PREPARE_ERRORS: new Map(),
+    PRORES_PREPARES: new Set(), PRORES_PREPARE_ERRORS: new Map(), DOWNLOAD_STARTS: new Map(),
     renderMain() {}, reloadItems: async () => {},
-    setTimeout: callback => callback(),
+    Date,
+    setTimeout: timers ? (callback, ms) => { timers.push({ callback, ms }); } : callback => callback(),
     startFileDownload: url => downloads.push(url),
     alert: message => alerts.push(message),
     confirm: () => true,
@@ -170,4 +171,81 @@ test('a published snapshot shows that the correction still needs publication', (
   const published = p.context.renderVersionRow(song, version, 0);
   assert.match(published, /onclick="approveDelivery\(/);
   assert.doesNotMatch(published, /Corrección sin publicar|Versión anterior/);
+});
+
+test('a double click starts one download and asks for one link', async () => {
+  const timers = [];
+  const p = portal([response(200, { status: 'ready', url: 'https://files/once.mov', expires_in: 21600 })], { timers });
+  await Promise.all([p.context.downloadDelivery(1, 'umg_master'), p.context.downloadDelivery(1, 'umg_master')]);
+  assert.deepEqual(p.downloads, ['https://files/once.mov']);
+  assert.equal(p.urls.length, 1);
+  assert.equal(p.context.DOWNLOAD_STARTS.get('1:umg_master').state, 'started');
+});
+
+test('clicks during the started window are ignored, later clicks ask for a new link', async () => {
+  const timers = [];
+  const p = portal([
+    response(200, { status: 'ready', url: 'https://files/first.mov' }),
+    response(200, { status: 'ready', url: 'https://files/second.mov' }),
+  ], { timers });
+  await p.context.downloadDelivery(1, 'umg_master');
+  await p.context.downloadDelivery(1, 'umg_master');
+  await p.context.retryDownload(1, 'umg_master');
+  assert.deepEqual(p.downloads, ['https://files/first.mov']);
+  assert.equal(timers.length, 1);
+  assert.ok(timers[0].ms >= 3000);
+  timers.shift().callback();
+  assert.equal(p.context.DOWNLOAD_STARTS.get('1:umg_master').state, 'done');
+  await p.context.retryDownload(1, 'umg_master');
+  assert.deepEqual(p.downloads, ['https://files/first.mov', 'https://files/second.mov']);
+});
+
+test('a failed link request releases the button so the user can retry at once', async () => {
+  const p = portal([
+    response(503, { detail: 'No se pudo iniciar la descarga.' }),
+    response(200, { status: 'ready', url: 'https://files/after-error.mov' }),
+  ]);
+  await p.context.downloadDelivery(1, 'video');
+  assert.equal(p.alerts.length, 1);
+  assert.equal(p.context.DOWNLOAD_STARTS.has('1:video'), false);
+  await p.context.downloadDelivery(1, 'video');
+  assert.deepEqual(p.downloads, ['https://files/after-error.mov']);
+});
+
+test('the row shows the start state and keeps a visible retry', () => {
+  const p = portal([]);
+  const version = { delivery_id: 1, files: [{ type: 'umg_master', label: 'ProRes', available: true, size: '4.4 GB' }] };
+  const row = () => p.context.renderVersionRow({ artist: 'Artist', song: 'Song', versions: [version] }, version, 0);
+  assert.doesNotMatch(row(), /Reintentar descarga/);
+  p.context.DOWNLOAD_STARTS.set('1:umg_master', { state: 'starting', at: 0 });
+  assert.match(row(), /Preparando descarga…/);
+  assert.match(row(), /onclick="downloadDelivery\(1, &quot;umg_master&quot;\)" disabled/);
+  p.context.DOWNLOAD_STARTS.set('1:umg_master', { state: 'started', at: 0 });
+  assert.match(row(), /Descarga iniciada/);
+  assert.match(row(), /Reintentar descarga<\/button>/);
+  p.context.DOWNLOAD_STARTS.set('1:umg_master', { state: 'done', at: 0 });
+  assert.match(row(), /4\.4 GB/);
+  assert.match(row(), /onclick="retryDownload\(1, &quot;umg_master&quot;\)"\s+title=/);
+});
+
+test('a prepared master is handed to the browser once with the same lock', async () => {
+  const timers = [];
+  const p = portal([
+    response(202, { status: 'prores_missing', can_prepare: true }),
+    response(202, { status: 'queued' }),
+    response(200, { status: 'ready' }),
+    response(200, { status: 'ready', url: 'https://files/prepared.mov' }),
+  ], { timers });
+  const run = p.context.downloadDelivery(1, 'umg_master');
+  // El poll espera con setTimeout; se libera a mano.
+  while (!p.downloads.length) {
+    await new Promise(resolve => setImmediate(resolve));
+    const t = timers.find(x => x.ms !== 8000);
+    if (t) { timers.splice(timers.indexOf(t), 1); t.callback(); }
+  }
+  await run;
+  assert.deepEqual(p.downloads, ['https://files/prepared.mov']);
+  assert.equal(p.context.DOWNLOAD_STARTS.get('1:umg_master').state, 'started');
+  await p.context.downloadDelivery(1, 'umg_master');
+  assert.equal(p.downloads.length, 1);
 });

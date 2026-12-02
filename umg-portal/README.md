@@ -29,6 +29,14 @@ Las tres rutas del flujo usan el mismo backend `/api/deliveries/`:
   deduplica solicitudes simultáneas y permite reintentar fallos.
 - `GET /{id}/prepare-prores` consulta estado sin iniciar un render.
 
+Los enlaces de ProRes (`umg_master`, `umg_short`) vencen a las 6 horas
+(`PRORES_DOWNLOAD_URL_TTL_SECONDS`, entre 60 s y 7 días) para que Chrome pueda
+reanudar una descarga cortada; el resto conserva 30 minutos
+(`PORTAL_DOWNLOAD_URL_TTL_SECONDS`). La respuesta incluye `expires_in`.
+Un doble click no abre dos descargas: el botón muestra **Preparando descarga…**
+y después **Descarga iniciada** unos segundos, y queda **Reintentar descarga**
+para pedir un enlace nuevo.
+
 Los archivos grandes se transfieren directamente desde R2. El worker elimina
 sus temporales locales; el master queda como caché en R2 y se puede regenerar
 si expira. Este cambio no modifica políticas de retención ni borra material.
