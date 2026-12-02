@@ -1,5 +1,19 @@
 """Evidence-based states for the review -> render -> publish workflow."""
+import re
 from datetime import datetime, timezone
+
+_REASON_LETTERS = re.compile(r"[0-9A-Za-zÁÉÍÓÚÜÑáéíóúüñ]")
+
+
+def substantive_reason(text: str | None, *, minimum: int = 12) -> bool:
+    """Un punto, una letra o un símbolo no explican un cierre.
+
+    '.' , 'n' y '{' cerraron pedidos reales como si una publicación los
+    hubiera atendido. El mínimo de letras deja pasar una frase y rechaza
+    eso. El cierre manual histórico usa notas cortas ('listo'); ese camino
+    pide un mínimo más bajo.
+    """
+    return len(_REASON_LETTERS.findall(text or "")) >= minimum
 
 
 def timestamp(value):

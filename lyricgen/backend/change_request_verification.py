@@ -221,6 +221,23 @@ _CURRENT_BEFORE = re.compile(
     re.I)
 _CURRENT_AFTER = re.compile(r"^\s*(?:no\s+(?:lleva|va|es)|sobra|est[aá]\s+de\s+m[aá]s)\b", re.I)
 _REMOVE_AFTER = re.compile(r"^\W{0,4}(?:" + _REMOVE_VERB + r")" + _ARTICLES + r"\s+[\"“«]?(?P<word>[^\W\d_]+)", re.I)
+# Quejas sobre el portal ("Atendido", "Aprobar", "Corrección sin publicar").
+# No son una letra que tenga que aparecer en el video.
+_PORTAL_STATUS = re.compile(
+    r"correcci[oó]n\s+sin\s+publicar|cartel\s+verde|no\s+me\s+figura"
+    r"|no\s+veo\s+(?:los\s+)?cambios|figura\s+como\s+[\"“«]?\s*atendid",
+    re.I,
+)
+# Nombres de estilo / UI citados entre comillas. Se miran ANTES de extraer
+# frases: "Flora y Fauno", "Atendido" y "Aprobar" no son letra de la canción.
+_STYLE = re.compile(
+    r"\b(?:estilos?|styles?|plantillas?|looks?|est[eé]tic[ao]s?|flora\s+y\s+fauno)\b",
+    re.I,
+)
+_UI_QUOTE = re.compile(
+    r"^(?:atendid[oa]s?|aprobar|aprobado|correcci[oó]n\s+sin\s+publicar)$",
+    re.I,
+)
 _PAIR = re.compile(
     r"(?:cambiar|reemplazar)\s+(?:(?:la\s+)?palabra\s+)?(?P<a>\"[^\"]+\"|“[^”]+”|'[^']+')\s+por\s+(?P<b>\"[^\"]+\"|“[^”]+”|'[^']+')"
     r"|donde\s+dice\s+(?P<c>\"[^\"]+\"|“[^”]+”|'[^']+')\s*,?\s*(?:debe|deber[ií]a)\s+(?:decir|ser)\s+(?P<d>\"[^\"]+\"|“[^”]+”|'[^']+')",
@@ -360,6 +377,30 @@ def _metadata_value(field: str, raw: str) -> str:
     return _unquote(value).strip(" .,;")
 
 
+def _quoted_values(body: str) -> list[str]:
+    return [next(group for group in match.groups() if group is not None).strip()
+            for match in _QUOTED_RE.finditer(body)]
+
+
+def _ui_or_style_before_lyrics(body: str) -> str | None:
+    """Referencia de portal o de estilo, antes de tratar una cita como letra.
+
+    Una cita larga (cuatro palabras o más) sigue siendo letra aunque el
+    pedido mencione el video. "Flora y Fauno", "Atendido" y "Aprobar" no.
+    """
+    quotes = _quoted_values(body)
+    if _PORTAL_STATUS.search(body):
+        return "portal"
+    if quotes and all(_UI_QUOTE.match(quote) for quote in quotes):
+        return "portal"
+    if _STYLE.search(body):
+        return "visual"
+    long_lyric = any(len(fold(quote).split()) >= 4 and not _STYLE.search(quote) for quote in quotes)
+    if quotes and _VISUAL.search(body) and not long_lyric:
+        return "visual"
+    return None
+
+
 def extract_points(comment: str) -> list[dict]:
     """Un punto por instrucción y por tiempo citado.
 
@@ -465,6 +506,10 @@ def extract_points(comment: str) -> list[dict]:
                                      **({"requested_start": requested_start} if requested_start is not None else {})))
             continue
 
+        if _PORTAL_STATUS.search(body) and not _PAIR.search(body):
+            points.append(_point(index, "manual", chunk, times, reason="portal_status_complaint"))
+            continue
+
         pair = _PAIR.search(body)
         if pair:
             current = _unquote(pair.group("a") or pair.group("c"))
@@ -474,6 +519,16 @@ def extract_points(comment: str) -> list[dict]:
             for at in times or [None]:
                 points.append(_point(index, "text", chunk, [at] if at is not None else [], expected=expected,
                                      current=current, scope=scope, all_repetitions=repeat or not times))
+            continue
+
+        # UI y estilos antes de tomar una cita como letra. Un par explícito
+        # (cambiar "X" por "Y") ya se fue arriba y no entra acá.
+        reference = _ui_or_style_before_lyrics(body)
+        if reference == "portal":
+            points.append(_point(index, "manual", chunk, times, reason="portal_status_complaint"))
+            continue
+        if reference == "visual":
+            points.append(_point(index, "visual", chunk, times))
             continue
 
         quoted, current = [], None
