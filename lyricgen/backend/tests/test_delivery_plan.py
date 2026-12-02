@@ -245,6 +245,178 @@ def test_account_preview_without_peer_never_balances_partial_data(db, setup):
         plan.preview(plan.PreviewRequest(portal_id="argentina", fingerprint=result["fingerprint"]), actor, db, db)
 
 
+_KEEP = object()
+
+
+def _descendant(db, parent, *, campaign_id=_KEEP, art=False):
+    """A corrected copy: same tenant and audio, parent_job_id set, no item row.
+
+    campaign_item_id is unique, and the variant endpoint copies campaign_id
+    but not the item. ``campaign_id=None`` is the older shape the plan
+    reattaches only through parent_job_id.
+    """
+    if campaign_id is _KEEP:
+        campaign_id = parent.campaign_id
+    params = {"art_track": True} if art else {
+        "campaign_render_evidence": {
+            "video_sha256": uuid.uuid4().hex, "background_kind": "video", "effect_applied": "",
+            "background_origin": {"model": "veo-3.1-lite-generate-001"},
+        },
+    }
+    job = Job(job_id=uuid.uuid4().hex[:12], user_id=parent.user_id, tenant_id=parent.tenant_id,
+              campaign_id=campaign_id, campaign_item_id=None, parent_job_id=parent.job_id,
+              artist=parent.artist, song_title=parent.song_title, filename=parent.filename,
+              status="done", workload_class="batch", video_url="video", render_params=params)
+    db.add(job)
+    db.flush()
+    return job
+
+
+def _by_job(result):
+    return {row["job_id"]: row for row in result["items"] if row.get("job_id")}
+
+
+def test_published_descendant_covers_superseded_original(db, setup):
+    """Escamas shape: the original MP4 is not 'generated, not delivered' once
+    any descendant lyric publication is active. A song that was never
+    generated stays ready. The chain is original → unpublished middle →
+    published copy with no campaign_id, so both the campaign plan and the
+    account plan have to follow parent_job_id."""
+    c, actor, make, publish = setup
+    item, original = make(status="done", kind="veo", video=True)
+    item.title = original.song_title = "Escamas"
+    middle = _descendant(db, original)
+    published = _descendant(db, middle, campaign_id=None)
+    publish(published)
+    # The original itself never rendered; the published video is only the variant.
+    bare_item, bare = make(kind="veo")
+    bare_item.title = bare.song_title = "Solo variante"
+    bare_published = _descendant(db, bare)
+    publish(bare_published)
+    vuelve_item, vuelve = make(kind="veo")
+    vuelve_item.title = vuelve.song_title = "Vuelve"
+    db.commit()
+
+    campaign = plan.collect(db, db, actor, campaign_id=c.id)
+    rows = _by_job(campaign)
+    assert campaign["buckets"]["delivered"]["veo"] == 2
+    assert campaign["buckets"]["generated"] == {"veo": 0, "photo_effect": 0, "unknown": 0}
+    assert campaign["buckets"]["pending"]["veo"] == 1
+    assert original.job_id not in rows and middle.job_id not in rows
+    assert rows[published.job_id]["stage"] == "delivered"
+    assert rows[bare_published.job_id]["stage"] == "delivered"
+    assert bare_item.id not in {row["item_id"] for row in campaign["items"]}
+    ready = next(row for row in campaign["items"] if row["item_id"] == vuelve_item.id)
+    assert ready["stage"] == "pending" and ready["ready"] is True and ready["status"] == "lyrics_approved"
+
+    account = plan.collect(db, db, actor, portal_id="argentina")
+    arows = _by_job(account)
+    assert original.job_id not in arows and middle.job_id not in arows
+    assert arows[published.job_id]["stage"] == "delivered"
+    assert arows[bare_published.job_id]["stage"] == "delivered"
+    aready = next(row for row in account["items"] if row["item_id"] == vuelve_item.id)
+    assert aready["stage"] == "pending" and aready["ready"] is True
+
+
+def test_unpublished_or_withdrawn_variant_is_not_delivered(db, setup):
+    """Tus Ojitos shape: a newer approved cut, and a publication that was
+    withdrawn, stay 'generated, not delivered'. An MP4 is not a delivery."""
+    c, actor, make, publish = setup
+    item, original = make(status="done", kind="veo", video=True)
+    item.title = original.song_title = "Tus Ojitos"
+    publish(original, removed=True)
+    newer = _descendant(db, original)
+    newer.song_title = "Tus Ojitos"
+    db.commit()
+
+    for result in (plan.collect(db, db, actor, campaign_id=c.id), plan.collect(db, db, actor, portal_id="argentina")):
+        rows = _by_job(result)
+        assert rows[original.job_id]["stage"] == "generated"
+        assert rows[newer.job_id]["stage"] == "generated"
+        assert rows[original.job_id]["blocked_reason"] == "Generado, pendiente de entregar"
+        assert "delivered" not in {rows[original.job_id]["stage"], rows[newer.job_id]["stage"]}
+    campaign = plan.collect(db, db, actor, campaign_id=c.id)
+    assert campaign["buckets"]["delivered"] == {"veo": 0, "photo_effect": 0, "unknown": 0}
+    assert campaign["buckets"]["generated"]["veo"] == 2
+    assert campaign["campaigns"][0]["ready"] == 0
+
+
+def test_art_track_does_not_count_as_lyric_delivery(db, setup):
+    """An Art Track publication is not a lyric delivery: neither a descendant
+    tagged art_track nor another job that shares the ISRC, title and artist."""
+    c, actor, make, publish = setup
+    lyric_item, lyric = make(status="done", kind="veo", video=True)
+    lyric_item.title = lyric.song_title = "Con video"
+    lyric_item.technical_code = "ARF140400138"
+    art_variant = _descendant(db, lyric, art=True)
+    publish(art_variant)
+    ready_item, ready_job = make(kind="photo_effect")
+    ready_item.title = ready_job.song_title = "Mismo ISRC"
+    ready_item.artist = ready_job.artist = "Mismo artista"
+    ready_item.technical_code = "ARUM71700070"
+    art_campaign = BatchCampaign(id=uuid.uuid4().hex[:12], name="Art Tracks", tenant_id=c.tenant_id,
+                                 created_by=actor["id"], kind="art_track", destination_portal="argentina",
+                                 status="active", default_render_params={})
+    db.add(art_campaign)
+    db.flush()
+    art_item = BatchCampaignItem(id=str(uuid.uuid4()), campaign_id=art_campaign.id, tenant_id=c.tenant_id,
+                                 ordinal=1, filename="audio.wav", title="Mismo ISRC", artist="Mismo artista",
+                                 technical_code="ARUM71700070", size_bytes=10, sha256=uuid.uuid4().hex,
+                                 upload_state="uploaded")
+    db.add(art_item)
+    db.flush()
+    art_job = Job(job_id=uuid.uuid4().hex[:12], user_id=ready_job.user_id, tenant_id=c.tenant_id,
+                  campaign_id=art_campaign.id, campaign_item_id=art_item.id, artist="Mismo artista",
+                  song_title="Mismo ISRC", filename="audio.wav", status="done", workload_class="batch",
+                  video_url="video", render_params={"art_track": True})
+    db.add(art_job)
+    db.flush()
+    publish(art_job)
+    db.commit()
+
+    campaign = plan.collect(db, db, actor, campaign_id=c.id)
+    rows = _by_job(campaign)
+    assert rows[lyric.job_id]["stage"] == "generated"
+    assert art_variant.job_id not in rows
+    assert campaign["buckets"]["delivered"] == {"veo": 0, "photo_effect": 0, "unknown": 0}
+    assert campaign["buckets"]["generated"]["veo"] == 1
+    assert campaign["excluded_art_tracks"] == 1
+    ready = next(row for row in campaign["items"] if row["item_id"] == ready_item.id)
+    assert ready["stage"] == "pending" and ready["ready"] is True
+    assert campaign["buckets"]["pending"]["photo_effect"] == 1
+
+    account = plan.collect(db, db, actor, portal_id="argentina")
+    arows = _by_job(account)
+    assert arows[lyric.job_id]["stage"] == "generated"
+    assert art_variant.job_id not in arows and art_job.job_id not in arows
+    aready = next(row for row in account["items"] if row["item_id"] == ready_item.id)
+    assert aready["stage"] == "pending" and aready["ready"] is True
+    assert all(row["stage"] != "delivered" for row in account["items"] if row.get("job_id") in {lyric.job_id, art_variant.job_id, art_job.job_id, ready_job.job_id})
+
+
+def test_never_generated_song_stays_ready_to_generate(db, setup):
+    """Vuelve shape: lyrics approved, background assigned, no render and no
+    publication. It stays ready to generate."""
+    c, actor, make, _publish = setup
+    item, job = make(kind="photo_effect")
+    item.title = job.song_title = "Vuelve"
+    item.technical_code = "ARUM71700070"
+    assert job.video_url is None and job.status == "lyrics_approved"
+    assert not (job.render_params or {}).get("campaign_render_evidence")
+    db.commit()
+
+    campaign = plan.collect(db, db, actor, campaign_id=c.id)
+    assert campaign["buckets"]["delivered"] == {"veo": 0, "photo_effect": 0, "unknown": 0}
+    assert campaign["buckets"]["generated"] == {"veo": 0, "photo_effect": 0, "unknown": 0}
+    row = next(entry for entry in campaign["items"] if entry["item_id"] == item.id)
+    assert row["stage"] == "pending" and row["ready"] is True and row["status"] == "lyrics_approved"
+    assert campaign["campaigns"][0]["ready"] == 1
+
+    account = plan.collect(db, db, actor, portal_id="argentina")
+    arow = next(entry for entry in account["items"] if entry["item_id"] == item.id)
+    assert arow["stage"] == "pending" and arow["ready"] is True and arow["job_id"] == job.job_id
+
+
 def test_multi_campaign_apply_is_atomic_when_one_campaign_changes(db, setup, monkeypatch):
     c, actor, make, _ = setup
     c2 = BatchCampaign(id=uuid.uuid4().hex[:12], name="Segundo pedido", tenant_id=c.tenant_id,
