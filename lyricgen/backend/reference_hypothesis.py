@@ -356,6 +356,77 @@ def install_bound_reference(
     return quality, OUTCOME_UNAVAILABLE
 
 
+def _reference_generation_payload(job: Any) -> dict[str, Any]:
+    return {
+        "job_id": str(getattr(job, "job_id", "") or ""),
+        "audio_sha256": str(getattr(job, "input_audio_sha256", "") or ""),
+        "audio_revision": int(getattr(job, "audio_revision", 0) or 0),
+        "artist": str(getattr(job, "artist", "") or ""),
+        "title": str(getattr(job, "song_title", "") or ""),
+        "workload_class": str(getattr(job, "workload_class", "") or "interactive"),
+    }
+
+
+def _publish_reference_generation(payload: dict[str, Any]) -> None:
+    try:
+        from reference_generation import enqueue_reference_generation
+        enqueue_reference_generation(
+            payload["job_id"],
+            audio_sha256=payload["audio_sha256"],
+            audio_revision=int(payload["audio_revision"]),
+            artist=payload["artist"],
+            title=payload["title"],
+            workload_class=payload["workload_class"],
+        )
+    except Exception:
+        logger.warning(
+            "Reference generation was not queued job=%s",
+            payload.get("job_id"),
+        )
+
+
+def _schedule_reference_generation(job: Any) -> None:
+    """Publish generation after the session that owns the row commits.
+
+    The worker opens its own session. A job published before commit can
+    finish as missing and is not retried, while the unavailable marker
+    already counts as bound. A caller that keeps the transaction
+    (``commit=False``) still publishes on its later commit; a rollback
+    drops the intent.
+    """
+    payload = _reference_generation_payload(job)
+    try:
+        from sqlalchemy.orm import object_session
+        session = object_session(job)
+    except Exception:
+        session = None
+    if session is None:
+        _publish_reference_generation(payload)
+        return
+    pending = session.info.setdefault("reference_generation_pending", [])
+    key = (payload["job_id"], payload["audio_sha256"], payload["audio_revision"])
+    if any(
+        (item["job_id"], item["audio_sha256"], item["audio_revision"]) == key
+        for item in pending
+    ):
+        return
+    pending.append(payload)
+    if session.info.get("reference_generation_hooks"):
+        return
+    session.info["reference_generation_hooks"] = True
+    from sqlalchemy import event
+
+    @event.listens_for(session, "after_commit")
+    def _publish_after_commit(sess):
+        items = list(sess.info.pop("reference_generation_pending", []))
+        for item in items:
+            _publish_reference_generation(item)
+
+    @event.listens_for(session, "after_rollback")
+    def _drop_after_rollback(sess):
+        sess.info.pop("reference_generation_pending", None)
+
+
 def ensure_job_reference(
     job: Any,
     *,
@@ -365,8 +436,9 @@ def ensure_job_reference(
 ) -> str:
     """Persist :func:`install_bound_reference` on a job row.
 
-    Generation is queued only when a new unavailable marker was written.
-    A second call finds the marker already bound and does not queue again.
+    Generation is queued only when a new unavailable marker was written,
+    and only once the owning transaction commits. A second call finds the
+    marker already bound and does not queue again.
     """
     quality, outcome = install_bound_reference(
         getattr(job, "transcription_quality", None),
@@ -378,21 +450,7 @@ def ensure_job_reference(
     if outcome != OUTCOME_IDENTITY_MISSING:
         job.transcription_quality = quality
     if outcome == OUTCOME_UNAVAILABLE and enqueue:
-        try:
-            from reference_generation import enqueue_reference_generation
-            enqueue_reference_generation(
-                str(getattr(job, "job_id", "") or ""),
-                audio_sha256=str(job.input_audio_sha256 or ""),
-                audio_revision=int(job.audio_revision or 0),
-                artist=str(getattr(job, "artist", "") or ""),
-                title=str(getattr(job, "song_title", "") or ""),
-                workload_class=str(getattr(job, "workload_class", "") or "interactive"),
-            )
-        except Exception:
-            logger.warning(
-                "Reference generation was not queued job=%s",
-                getattr(job, "job_id", None),
-            )
+        _schedule_reference_generation(job)
     return outcome
 
 

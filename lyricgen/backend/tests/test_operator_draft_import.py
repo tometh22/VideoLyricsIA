@@ -109,11 +109,11 @@ def test_external_import_with_new_audio_marks_manual_review_and_enqueues(db, que
     assert audit.detail["source"] == "external_import"
     assert audit.detail["reference_outcome"] == "unavailable"
     assert audit.detail["audio_sha256"] == new_sha
-    assert len(queued) == 1
-    assert queued[0][0][0] == job.job_id
-    assert queued[0][1]["audio_sha256"] == new_sha
+    # The caller still owns the transaction. Publishing now would let a
+    # worker miss the uncommitted row and never retry.
+    assert queued == []
     assert ensure_job_reference(job, enqueue=True) == OUTCOME_ALREADY_BOUND
-    assert len(queued) == 1
+    assert queued == []
 
 
 def test_external_import_with_identical_audio_copies_the_reference(db, queued):
@@ -144,4 +144,83 @@ def test_external_import_with_identical_audio_copies_the_reference(db, queued):
     assert audit.detail["reference_outcome"] == "copied"
     assert queued == []
     assert ensure_job_reference(job, donor=parent.transcription_quality["reference_hypothesis"], enqueue=True) == OUTCOME_ALREADY_BOUND
+    assert queued == []
+
+
+def test_external_import_publishes_reference_only_after_commit(db, monkeypatch):
+    from database import EditorVersion, SessionLocal
+
+    seen = []
+
+    def enqueue(job_id, **kwargs):
+        probe = SessionLocal()
+        try:
+            row = probe.query(Job).filter_by(job_id=job_id).one_or_none()
+            seen.append(row is not None and row.input_audio_sha256 == kwargs["audio_sha256"])
+        finally:
+            probe.close()
+        return "queued"
+
+    monkeypatch.setattr("reference_generation.enqueue_reference_generation", enqueue)
+    user = _user(db)
+    parent = _parent(db, user, audio_sha="a" * 64)
+    new_sha = "d" * 64
+    job = None
+    try:
+        job = import_operator_draft(
+            db,
+            actor_user_id=user.id,
+            user_id=user.id,
+            tenant_id=user.tenant_id,
+            artist="Babasónicos",
+            song_title="Escamas",
+            filename="escamas-v5.wav",
+            segments=_segments(),
+            audio_sha256=new_sha,
+            audio_revision=1,
+            parent_job=parent,
+            copied_quality={"decision": "review_required"},
+            source="external_import",
+            enqueue=True,
+            commit=True,
+        )
+        assert seen == [True]
+        assert ensure_job_reference(job, enqueue=True) == OUTCOME_ALREADY_BOUND
+        assert seen == [True]
+    finally:
+        ids = [parent.job_id]
+        if job is not None:
+            ids.append(job.job_id)
+        db.query(EditorVersion).filter(EditorVersion.job_id.in_(ids)).delete(
+            synchronize_session=False,
+        )
+        db.query(EditorDocument).filter(EditorDocument.job_id.in_(ids)).delete(
+            synchronize_session=False,
+        )
+        db.query(AuditLog).filter(
+            AuditLog.action == "job.operator_draft_imported",
+        ).delete(synchronize_session=False)
+        db.query(Job).filter(Job.job_id.in_(ids)).delete(synchronize_session=False)
+        db.commit()
+
+
+def test_rolled_back_import_does_not_publish_reference(db, queued):
+    user = _user(db)
+    _parent(db, user, audio_sha="e" * 64)
+    import_operator_draft(
+        db,
+        actor_user_id=user.id,
+        user_id=user.id,
+        tenant_id=user.tenant_id,
+        artist="Babasónicos",
+        filename="escamas-rollback.wav",
+        segments=_segments(),
+        audio_sha256="f" * 64,
+        audio_revision=1,
+        source="external_import",
+        enqueue=True,
+        commit=False,
+    )
+    db.rollback()
+    db.commit()
     assert queued == []
