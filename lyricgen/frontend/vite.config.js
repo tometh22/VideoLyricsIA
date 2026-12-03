@@ -4,6 +4,12 @@ import react from "@vitejs/plugin-react";
 import { visualizer } from "rollup-plugin-visualizer";
 
 export default defineConfig({
+  // Branch previews can inherit the production API from the Vercel project.
+  // Never send a preview registration or Studio inquiry to the live database.
+  define: process.env.VERCEL_ENV === "preview" &&
+    (!process.env.VITE_API_URL || new URL(process.env.VITE_API_URL, "http://localhost").hostname === "api.genly.pro")
+    ? { "import.meta.env.VITE_API_URL": JSON.stringify("https://api-staging.genly.pro") }
+    : {},
   worker: { format: "es" },
   plugins: [
     react(),

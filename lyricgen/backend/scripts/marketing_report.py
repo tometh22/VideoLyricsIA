@@ -14,26 +14,38 @@ def report(connection, end, days, stages=None):
     with connection.cursor() as cursor:
         cursor.execute("SET TRANSACTION READ ONLY")
         cursor.execute("SET LOCAL statement_timeout = '10s'")
-        cursor.execute("""
-            SELECT DISTINCT ON (a.user_id)
-              a.user_id, a.detail->>'entry_page', a.detail->>'language', a.detail->>'source',
-              EXISTS(SELECT 1 FROM jobs j WHERE j.user_id=a.user_id
-                       AND j.created_at>=a.created_at AND j.created_at<%s
-                       AND j.campaign_id IS NULL AND j.workload_class='interactive'
-                       AND j.status NOT LIKE 'bg_preview%%' AND j.status <> 'awaiting_upload')
-            FROM audit_log a WHERE a.action='auth.register'
-              AND a.created_at >= %s AND a.created_at < %s
-            ORDER BY a.user_id,a.created_at
-        """, (end, start, end))
         groups = {}
         def count(product, entry, lang, source, metric):
             key = (product, entry or "unknown", lang or "unknown", source or "unknown")
             groups.setdefault(key, Counter())[metric] += 1
 
-        for _, entry, lang, source, active in cursor:
+        cursor.execute("""
+            SELECT DISTINCT ON (user_id) detail->>'entry_page', detail->>'language', detail->>'source', user_id
+              FROM audit_log WHERE action='auth.register' AND created_at >= %s AND created_at < %s
+             ORDER BY user_id, created_at
+        """, (start, end))
+        for entry, lang, source, _ in cursor:
             count("Platform", entry, lang, source, "registrations")
-            if active:
-                count("Platform", entry, lang, source, "activated")
+        cursor.execute("SELECT to_regclass('platform_activations')")
+        if cursor.fetchone()[0]:
+            activation_source = "SELECT user_id, activated_at FROM platform_activations"
+        else:
+            activation_source = """
+                SELECT user_id, min(created_at) AS activated_at FROM jobs
+                WHERE campaign_id IS NULL AND workload_class='interactive' AND status IN
+                ('queued','processing','transcribing','transcribing_queued','transcribed_pending',
+                 'transcribed','done','completed') GROUP BY user_id
+            """
+        cursor.execute(f"""
+            SELECT a.detail->>'entry_page', a.detail->>'language', a.detail->>'source'
+            FROM ({activation_source}) first_project
+            JOIN LATERAL (SELECT detail FROM audit_log
+                WHERE action='auth.register' AND user_id=first_project.user_id
+                AND created_at<=first_project.activated_at ORDER BY created_at LIMIT 1) a ON true
+            WHERE first_project.activated_at >= %s AND first_project.activated_at < %s
+        """, (start, end))
+        for entry, lang, source in cursor:
+            count("Platform", entry, lang, source, "activated")
         # to_jsonb makes the same read-only report usable on pre-migration snapshots.
         cursor.execute("""
             SELECT id, to_jsonb(l)->>'entry_page', to_jsonb(l)->>'language',

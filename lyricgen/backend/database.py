@@ -2271,6 +2271,12 @@ class TranscriptionCache(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class PlatformActivation(Base):
+    __tablename__ = "platform_activations"
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    activated_at = Column(DateTime(timezone=True), nullable=False)
+
+
 class MarketingCount(Base):
     """Daily public funnel counts, with no visitor or account identifiers."""
     __tablename__ = "marketing_counts"
