@@ -1,3 +1,4 @@
+import { entryAttribution } from "../publicSite/attribution";
 import { useState } from "react";
 import { useI18n } from "../i18n";
 import BrandLockup from "./BrandLockup";
@@ -25,7 +26,7 @@ async function fetchWithRetry(url, opts, { timeout = 30000, maxAttempts = 3, onR
 
 export default function LoginPage({ onLogin, onBack, resetToken, onResetComplete }) {
   const { t, lang, setLang } = useI18n();
-  const [mode, setMode] = useState(resetToken ? "reset_password" : "login"); // login, register, forgot, reset_sent, reset_password, reset_done
+  const [mode, setMode] = useState(resetToken ? "reset_password" : new URLSearchParams(location.search).get("mode") === "register" ? "register" : "login"); // login, register, forgot, reset_sent, reset_password, reset_done
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -81,7 +82,7 @@ export default function LoginPage({ onLogin, onBack, resetToken, onResetComplete
       const res = await fetchWithRetry(`${API}/auth/register`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: username.trim(), password, email: email.trim() }),
+        body: JSON.stringify({ username: username.trim(), password, email: email.trim(), ...entryAttribution() }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -141,7 +142,7 @@ export default function LoginPage({ onLogin, onBack, resetToken, onResetComplete
       const res = await fetchWithTimeout(`${API}/auth/forgot-password`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.trim() }),
+        body: JSON.stringify({ email: email.trim(), ...entryAttribution() }),
       }, 15000);
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));

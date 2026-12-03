@@ -2271,6 +2271,22 @@ class TranscriptionCache(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class PlatformActivation(Base):
+    __tablename__ = "platform_activations"
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    activated_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class MarketingCount(Base):
+    """Daily public funnel counts, with no visitor or account identifiers."""
+    __tablename__ = "marketing_counts"
+    day = Column(Date, primary_key=True)
+    action = Column(String(24), primary_key=True)
+    page = Column(String(120), primary_key=True)
+    source = Column(String(16), primary_key=True)
+    total = Column(Integer, nullable=False)
+
+
 class SalesLead(Base):
     """Public sales/contact form submissions from the landing page.
     Captured by the unauthenticated POST /api/leads endpoint and also
@@ -2284,6 +2300,11 @@ class SalesLead(Base):
     email = Column(String(255), nullable=False, index=True)
     volume = Column(String(100), nullable=True)
     message = Column(Text, nullable=True)
+    entry_page = Column(String(120), nullable=True)
+    language = Column(String(2), nullable=True)
+    source = Column(String(16), nullable=True)
+    modality = Column(String(16), nullable=True)
+    idempotency_key = Column(String(36), nullable=True, unique=True)
     ip_address = Column(String(45), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, index=True)
 

@@ -141,7 +141,7 @@ def _button(url: str, text: str) -> str:
 # Email types
 # ---------------------------------------------------------------------------
 
-def send_lead_notification(name: str, company: str, email: str, volume: str, message: str):
+def send_lead_notification(name: str, company: str, email: str, volume: str, message: str, lead_id: int | None = None):
     """Notify the sales inbox of a new lead from the public landing form.
 
     On non-production the staging gate redirects/drops this like any other
@@ -161,7 +161,8 @@ def send_lead_notification(name: str, company: str, email: str, volume: str, mes
     <p><strong>Volumen estimado:</strong> {esc(volume or "—")}</p>
     <p style="margin-top:16px;"><strong>Mensaje:</strong><br>{msg_html}</p>
     """
-    _send_email(to, "Nuevo lead de ventas — GenLy AI", _wrap_template(content))
+    reference = f" #{lead_id}" if lead_id else ""
+    _send_email(to, f"Nuevo lead de ventas{reference} — Genly", _wrap_template(content))
 
 
 _PORTAL_LABELS = {"argentina": "Argentina", "chile": "Chile"}

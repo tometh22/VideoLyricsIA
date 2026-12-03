@@ -49,22 +49,9 @@ test("native preview retains video line breaks at different panel sizes", async 
   await page.route("**/editor/proof/text-preview", route => route.fulfill({ json: track }));
   await page.route("**/editor/preview/fonts/*", async route => route.fulfill({ contentType: "font/ttf",
     body: await readFile(path.resolve("../backend/fonts", new URL(route.request().url()).pathname.split("/").at(-1))) }));
-  // Exercise the actual WASM worker in isolation from application auth.
-  await page.goto("/");
-  await page.evaluate(async () => {
-    const { default: React } = await import("/node_modules/.vite/deps/react.js");
-    const { default: Client } = await import("/node_modules/.vite/deps/react-dom_client.js");
-    const { I18nProvider } = await import("/src/i18n.jsx");
-    const { default: Preview } = await import("/src/components/NativeLyricPreview.jsx");
-    const root = document.createElement("div"); root.id = "preview-proof";
-    root.style.cssText = "position:fixed;inset:10px auto auto 10px;width:768px;z-index:99999;background:black";
-    document.body.append(root);
-    Client.createRoot(root).render(React.createElement(I18nProvider, null, React.createElement(Preview, {
-      segments: [{ start: 0, end: 3, text: "¡Si es bueno para mí, es malo para vos!" }],
-      settings: { font: "montserrat-bold", font_scale: 1.5 }, jobId: "proof",
-      request: (url, options) => fetch(url, options), currentTime: 1,
-    })));
-  });
+  // Run the renderer in its own editor-styled document. Vite can reload
+  // a page when it optimizes the WASM dependency on a clean checkout.
+  await page.goto("/e2e/fixtures/native-preview.html");
   const canvas = page.locator("#preview-proof canvas");
   await expect(canvas).toBeVisible({ timeout: 20000 });
   const size = await canvas.evaluate(node => ({ width: node.width, height: node.height }));
