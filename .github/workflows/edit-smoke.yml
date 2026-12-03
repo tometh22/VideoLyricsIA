@@ -66,7 +66,13 @@ jobs:
             fi
             echo "EDIT_SMOKE_API_URL=$PRODUCTION_API_URL_SECRET" >> "$GITHUB_ENV"
           else
-            echo "EDIT_SMOKE_API_URL=${STAGING_API_URL_SECRET:-https://api-staging-9b82.up.railway.app}" >> "$GITHUB_ENV"
+            # The Railway origin was retired when staging moved to OVH.
+            case "$STAGING_API_URL_SECRET" in
+              ""|https://api-staging-9b82.up.railway.app|https://api-staging-9b82.up.railway.app/)
+                staging_api=https://api-staging.genly.pro ;;
+              *) staging_api=$STAGING_API_URL_SECRET ;;
+            esac
+            echo "EDIT_SMOKE_API_URL=$staging_api" >> "$GITHUB_ENV"
           fi
 
       - name: Wait for Railway deploy to settle

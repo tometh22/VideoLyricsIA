@@ -353,6 +353,14 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Check public pages, inquiry retries and mobile performance
+        run: |
+          npx vite preview --host 127.0.0.1 --port 4189 --strictPort &
+          preview_pid=$!
+          trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
+          curl --retry 15 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:4189/build.json
+          node scripts/test-public-browser.mjs
+
   # ─── Editor 2.0 real collaboration gate ───
   # Runs separately from the fast mocked browser suite: two authenticated
   # Chromium contexts share one real PostgreSQL-backed editor document.

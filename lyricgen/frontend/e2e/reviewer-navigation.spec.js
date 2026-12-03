@@ -14,10 +14,6 @@ for (const path of ["/admin/cola", "/campaigns/campaign-1?view=lyrics"]) {
         song(3, "attention", { title: "Falló procesamiento", job_id: "j3", current_job_id: "j3", error: "Falló la transcripción" }),
       ],
       onRequest: async ({ route, request, url, method, json }) => {
-        if (request.isNavigationRequest() && url.pathname === "/admin/cola") {
-          await route.fulfill({ response: await route.fetch({ url: `${url.origin}/` }) });
-          return true;
-        }
         if (url.pathname === "/auth/me") return json({ id: "e2e-user", email: "e2e@example.test", role: "admin", features: {} });
         if (url.pathname.startsWith("/batch/") && method !== "GET") { mutations.push(url.pathname); return json({}, 405); }
         if (url.pathname === "/status/j2") return json({ job_id: "j2", status: "lyrics_approved",
