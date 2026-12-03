@@ -2284,6 +2284,11 @@ class SalesLead(Base):
     email = Column(String(255), nullable=False, index=True)
     volume = Column(String(100), nullable=True)
     message = Column(Text, nullable=True)
+    entry_page = Column(String(120), nullable=True)
+    language = Column(String(2), nullable=True)
+    source = Column(String(16), nullable=True)
+    modality = Column(String(16), nullable=True)
+    idempotency_key = Column(String(36), nullable=True, unique=True)
     ip_address = Column(String(45), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, index=True)
 

@@ -1,3 +1,4 @@
+import { publicSite } from "./scripts/public-vite.mjs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { visualizer } from "rollup-plugin-visualizer";
@@ -6,6 +7,7 @@ export default defineConfig({
   worker: { format: "es" },
   plugins: [
     react(),
+    publicSite(),
     // 2026-05-31 perf: write dist/stats.html on every build with the
     // gzip+brotli size breakdown per chunk. Opt-in via ANALYZE=1 so
     // the default `vite build` stays light for Vercel CI; locally run
@@ -21,7 +23,9 @@ export default defineConfig({
     }),
   ].filter(Boolean),
   build: {
+    manifest: true,
     rollupOptions: {
+      input: { app: "index.html", marketing: "marketing.html", studio: "src/publicSite/studio.js", entry: "src/publicSite/entry.js" },
       output: {
         // Stable shared chunks keep the app shell small and let browsers cache
         // large, rarely-changing catalogs/SDKs independently of product code.
@@ -40,6 +44,7 @@ export default defineConfig({
     allowedHosts: true,
     proxy: {
       "/team/": "http://localhost:8000",
+      "/api/leads": "http://localhost:8000",
       "/auth": "http://localhost:8000",
       "/upload": "http://localhost:8000",
       "/transcribe": "http://localhost:8000",

@@ -1,4 +1,7 @@
-const english = {
+export const english = {
+  "termsDate": "Prices in US dollars, reviewed December 3, 2026.",
+  "sendLead": "Send inquiry to Genly",
+  "emailLabel": "Reply email",
   "skip": "Skip to content",
   "sampleLabel": "Sample",
   "sampleFree": "Free",
@@ -18,7 +21,6 @@ const english = {
   "tier3": "100 songs a month",
   "volumePay": "Month to month. Pause whenever you want.",
   "volumeCta": "Talk about volume",
-  "compareNote": "<strong>For comparison.</strong> A freelancer charges US$100 to 250 for a single lyric video, and doing it yourself in an app costs about US$30 to 40 per song. Here you get all three pieces, made and checked by us.",
   "ownNote": "<strong>The video is yours.</strong> Everything it earns on YouTube or social belongs to your label. We charge for making it and don’t take a cut of the views.",
   "q8": "Is the sample really free?",
   "a8": "Yes. One per label: 30 seconds of one of your songs, in the style you choose. If it doesn’t convince you, that’s it.",
@@ -134,7 +136,7 @@ const english = {
   "a7": "No. You can get the sample, do the pilot and stop there. If you keep going, volume pricing is month to month.",
   "contactEyebrow": "Get in touch",
   "contactTitle": "What does your label have coming up?",
-  "contactBody": "Fill this in and we’ll draft the email for you. You check it and send it from your own inbox.",
+  "contactBody": "Review your brief and send your inquiry here. You can also copy it or open your email.",
   "next1": "Tomi reads it and replies by email.",
   "next2": "If you asked for a sample, we tell you what we need and send it over.",
   "next3": "If you want to keep going, we send a proposal with date and price.",
@@ -149,24 +151,27 @@ const english = {
   "optReleases": "Upcoming releases",
   "optBoth": "Both",
   "companyLabel": "Label or company",
-  "nameLabel": "Your name (optional)",
+  "nameLabel": "Your name",
   "volumeLabel": "Songs per month",
   "deadlineLabel": "Target date (optional)",
   "detailLabel": "Details (optional)",
-  "formCta": "Draft the email",
-  "formNote": "This page doesn’t send or store anything. You’ll see the message before sending it.",
-  "previewTitle": "Here’s your email",
+  "formCta": "Review inquiry",
+  "formNote": "You can edit the message before sending.",
+  "previewTitle": "Review your inquiry",
   "editBrief": "Edit",
   "preparedLabel": "Message",
   "openEmail": "Open my email app",
   "copyBrief": "Copy the message",
-  "previewNote": "Your email app opens with the message to tomas@genly.pro. You hit send.",
+  "previewNote": "You can also send the inquiry from your own email.",
   "footerLine": "Lyric videos and visuals for labels.<br>Made by a small team, with help from AI.",
   "footerNote": "Images in the videos section are stills from lyric videos made with Genly.",
   "backTop": "Back to top ↑",
   "privacyLink": "Privacy"
 };
-const portuguese = {
+export const portuguese = {
+  "termsDate": "Preços em dólares americanos, revisados em 3 de dezembro de 2026.",
+  "sendLead": "Enviar consulta à Genly",
+  "emailLabel": "E-mail para resposta",
   "skip": "Pular para o conteúdo",
   "sampleLabel": "Amostra",
   "sampleFree": "Grátis",
@@ -186,7 +191,6 @@ const portuguese = {
   "tier3": "100 músicas por mês",
   "volumePay": "Mês a mês. Pause quando quiser.",
   "volumeCta": "Falar de volume",
-  "compareNote": "<strong>Para comparar.</strong> Um freelancer cobra de US$100 a 250 por um único lyric video, e fazer você mesmo num app custa uns US$30 a 40 por música. Aqui você recebe as três peças, feitas e revisadas por nós.",
   "ownNote": "<strong>O vídeo é de vocês.</strong> Tudo o que ele render no YouTube ou nas redes é da gravadora. Cobramos pela produção e não ficamos com nada das visualizações.",
   "q8": "A amostra é grátis mesmo?",
   "a8": "Sim. Uma por gravadora: 30 segundos de uma música sua, no estilo que você escolher. Se não convencer, fica por isso mesmo.",
@@ -302,7 +306,7 @@ const portuguese = {
   "a7": "Não. Você pode pedir a amostra, fazer o piloto e parar por aí. Se continuar, o preço por volume é mês a mês.",
   "contactEyebrow": "Fale com a gente",
   "contactTitle": "O que a sua gravadora tem pela frente?",
-  "contactBody": "Preencha e montamos o e-mail para você. Você revisa e manda da sua própria caixa.",
+  "contactBody": "Revise o briefing e envie sua consulta por aqui. Você também pode copiar ou abrir seu e-mail.",
   "next1": "O Tomi lê e responde por e-mail.",
   "next2": "Se você pediu uma amostra, dizemos do que precisamos e mandamos.",
   "next3": "Se quiser seguir, mandamos uma proposta com data e preço.",
@@ -317,282 +321,20 @@ const portuguese = {
   "optReleases": "Próximos lançamentos",
   "optBoth": "Os dois",
   "companyLabel": "Gravadora ou empresa",
-  "nameLabel": "Seu nome (opcional)",
+  "nameLabel": "Seu nome",
   "volumeLabel": "Músicas por mês",
   "deadlineLabel": "Data desejada (opcional)",
   "detailLabel": "Detalhes (opcional)",
-  "formCta": "Montar o e-mail",
-  "formNote": "Esta página não envia nem guarda nada. Você vê a mensagem antes de mandar.",
-  "previewTitle": "Aqui está o seu e-mail",
+  "formCta": "Revisar consulta",
+  "formNote": "Você pode editar a mensagem antes de enviar.",
+  "previewTitle": "Revise sua consulta",
   "editBrief": "Editar",
   "preparedLabel": "Mensagem",
   "openEmail": "Abrir meu app de e-mail",
   "copyBrief": "Copiar a mensagem",
-  "previewNote": "O seu app de e-mail abre com a mensagem para tomas@genly.pro. Você clica em enviar.",
+  "previewNote": "Você também pode enviar a consulta do seu e-mail.",
   "footerLine": "Lyric videos e peças visuais para gravadoras.<br>Feitos por uma equipe pequena, com ajuda de IA.",
   "footerNote": "As imagens da seção de vídeos são quadros de lyric videos feitos com Genly.",
   "backTop": "Voltar ao topo ↑",
   "privacyLink": "Privacidade"
 };
-const nodes = [...document.querySelectorAll('[data-i18n]')];
-const spanish = Object.fromEntries(nodes.map(node => [node.dataset.i18n, node.innerHTML]));
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
-// /labels y /gravadoras son las direcciones en inglés y portugués de la misma página.
-const langParam = new URLSearchParams(location.search).get('lang');
-let language = langParam === 'en' || location.pathname.startsWith('/labels') ? 'en'
-  : langParam === 'pt' || location.pathname.startsWith('/gravadoras') ? 'pt' : 'es';
-// Texto según idioma, para lo que no vive en el HTML.
-const tr = (es,en,pt) => ({es,en,pt})[language];
-
-const assetNames = {
-  es: {lyric:'Lyric videos', vertical:'Cortes verticales', thumbnail:'Miniaturas', other:'Otro formato'},
-  en: {lyric:'Lyric videos', vertical:'Vertical edits', thumbnail:'Thumbnails', other:'Other format'},
-  pt: {lyric:'Lyric videos', vertical:'Cortes verticais', thumbnail:'Miniaturas', other:'Outro formato'}
-};
-const planNames = {
-  es: {sample:{subject:'Muestra gratis Genly', line:'Nos gustaría pedir la muestra gratis de 30 segundos.'}, pilot:{subject:'Piloto Genly', line:'Nos interesa el piloto de 5 canciones.'}, volume:{subject:'Precio por volumen Genly', line:'Queremos ver precios por volumen.'}},
-  en: {sample:{subject:'Genly free sample', line:'We’d like to request the free 30-second sample.'}, pilot:{subject:'Genly pilot', line:'We’re interested in the 5-song pilot.'}, volume:{subject:'Genly volume pricing', line:'We’d like to see volume pricing.'}},
-  pt: {sample:{subject:'Amostra grátis Genly', line:'Gostaríamos de pedir a amostra grátis de 30 segundos.'}, pilot:{subject:'Piloto Genly', line:'Temos interesse no piloto de 5 músicas.'}, volume:{subject:'Preço por volume Genly', line:'Queremos ver os preços por volume.'}}
-};
-const scopeNames = {
-  es: {catalog:'Catálogo', releases:'Próximos lanzamientos', both:'Catálogo y lanzamientos'},
-  en: {catalog:'Catalog', releases:'Upcoming releases', both:'Catalog and releases'},
-  pt: {catalog:'Catálogo', releases:'Próximos lançamentos', both:'Catálogo e lançamentos'}
-};
-
-// Hero: the headline lights up word by word, like a synced lyric line.
-const heroTitle = document.querySelector('[data-sync]');
-const timecode = document.querySelector('#timecode');
-const timecodeBar = document.querySelector('.timecode-bar');
-function formatTime(seconds) {
-  const whole = Math.floor(seconds);
-  return String(Math.floor(whole / 60)).padStart(2,'0')+':'+String(whole % 60).padStart(2,'0')+'.'+String(Math.floor((seconds - whole) * 100)).padStart(2,'0');
-}
-function syncHeadline() {
-  const words = heroTitle.textContent.trim().split(/\s+/);
-  heroTitle.innerHTML = words.map((word,index) => '<span class="w'+(index >= words.length - 2 ? ' accent' : '')+'" style="--i:'+index+'">'+word+'</span>').join(' ');
-  const total = (words.length - 1) * .34 + .8;
-  if (reducedMotion) {
-    timecode.textContent = formatTime(total);
-    return;
-  }
-  document.body.classList.remove('is-syncing');
-  void heroTitle.offsetWidth;
-  document.body.classList.add('is-syncing');
-  const start = performance.now();
-  const tick = now => {
-    const elapsed = Math.min((now - start) / 1000, total);
-    timecode.textContent = formatTime(elapsed);
-    timecodeBar.style.setProperty('--progress', String(elapsed / total));
-    if (elapsed < total) requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
-}
-
-// Hero clip: with reduced motion it stays on its poster frame.
-const featureVideo = document.querySelector('#feature-video');
-if (reducedMotion) {
-  featureVideo.removeAttribute('autoplay');
-  featureVideo.preload = 'none';
-  featureVideo.pause();
-}
-
-// Published work reel: duplicated rows loop unless motion is reduced.
-const reel = document.querySelector('[data-reel]');
-const reelToggle = document.querySelector('#reel-toggle');
-function setupReel() {
-  if (reducedMotion) return;
-  reel.querySelectorAll('.reel-track').forEach(track => {
-    [...track.children].forEach(item => {
-      const clone = item.cloneNode(true);
-      clone.setAttribute('aria-hidden','true');
-      track.appendChild(clone);
-    });
-  });
-  reel.classList.add('is-moving');
-  reelToggle.hidden = false;
-}
-function updateReelToggle() {
-  const paused = reel.classList.contains('is-paused');
-  reelToggle.setAttribute('aria-pressed',String(paused));
-  reelToggle.textContent = paused ? tr('Reanudar','Resume','Retomar') : tr('Pausar','Pause','Pausar');
-}
-reelToggle.addEventListener('click',() => {
-  reel.classList.toggle('is-paused');
-  updateReelToggle();
-});
-
-// Lyric looks: same scene, switchable lyric styles.
-const looks = {
-  arco: {es:'Arco', en:'Arc', pt:'Arco'},
-  recorte: {es:'Recorte', en:'Cut-out', pt:'Recorte'},
-  perspectiva: {es:'Perspectiva 3D', en:'3D Perspective', pt:'Perspectiva 3D'},
-  bloque: {es:'Bloque', en:'Block', pt:'Bloco'},
-  romantico: {es:'Romántico', en:'Romantic', pt:'Romântico'},
-  diptico: {es:'Díptico', en:'Diptych', pt:'Díptico'},
-  duotono: {es:'Duotono', en:'Duotone', pt:'Duotom'},
-  golpe: {es:'Golpe', en:'Punch', pt:'Golpe'},
-  cosmico: {es:'Cósmico', en:'Cosmic', pt:'Cósmico'},
-  cine: {es:'Cine', en:'Cinema', pt:'Cinema'}
-};
-const lookImage = document.querySelector('#look-image');
-let selectedLook = 'arco';
-function lookAlt(key) {
-  return tr('Estilo de letra '+looks[key].es, looks[key].en+' lyric style', 'Estilo de letra '+looks[key].pt);
-}
-function setLook(key) {
-  selectedLook = key;
-  document.querySelectorAll('[data-look]').forEach(button => {
-    button.setAttribute('aria-pressed',String(button.dataset.look === key));
-    button.querySelector('span').textContent = looks[button.dataset.look][language];
-  });
-  document.querySelector('#look-name').textContent = looks[key][language];
-  const src = document.querySelector('[data-look="'+key+'"]').dataset.src;
-  if (lookImage.getAttribute('src') !== src) {
-    lookImage.classList.add('is-swapping');
-    const next = new Image();
-    next.onload = next.onerror = () => {lookImage.src = src; lookImage.classList.remove('is-swapping');};
-    next.src = src;
-  }
-  lookImage.alt = lookAlt(key);
-}
-document.querySelectorAll('[data-look]').forEach(button => button.addEventListener('click',() => setLook(button.dataset.look)));
-
-// Pricing and hero CTAs preselect what the visitor wants to ask for.
-document.querySelectorAll('a[data-plan]').forEach(link => link.addEventListener('click',() => {
-  const option = document.querySelector('#brief input[name="plan"][value="'+link.dataset.plan+'"]');
-  if (option) option.checked = true;
-}));
-
-// Sticky mobile CTA: visible between the hero and the inquiry.
-const mobileCta = document.querySelector('.mobile-cta');
-const ctaZones = new Map();
-if ('IntersectionObserver' in window) {
-  const observer = new IntersectionObserver(entries => {
-    entries.forEach(entry => ctaZones.set(entry.target.id || 'hero', entry.isIntersecting));
-    const visible = ctaZones.get('hero') === false && !ctaZones.get('consulta') && !ctaZones.get('piloto');
-    mobileCta.classList.toggle('is-visible',visible);
-    mobileCta.setAttribute('aria-hidden',String(!visible));
-    mobileCta.tabIndex = visible ? 0 : -1;
-  });
-  observer.observe(document.querySelector('.hero'));
-  observer.observe(document.querySelector('#consulta'));
-  observer.observe(document.querySelector('#piloto'));
-}
-
-// Inquiry brief: prepared locally, sent by the visitor from their own email.
-const briefForm = document.querySelector('#brief');
-const briefPreview = document.querySelector('#brief-preview');
-const companyInput = document.querySelector('#company');
-const formStatus = document.querySelector('#form-status');
-function selectedAssets() {
-  return [...briefForm.querySelectorAll('input[name="assets"]:checked')].map(input => assetNames[language][input.value]);
-}
-function buildInquiry() {
-  const company = companyInput.value.trim();
-  const name = document.querySelector('#name').value.trim();
-  const detail = document.querySelector('#detail').value.trim();
-  const scope = briefForm.querySelector('input[name="scope"]:checked');
-  const volume = document.querySelector('#volume').value;
-  const date = document.querySelector('#deadline').value;
-  const assets = selectedAssets().join(', ');
-  const plan = briefForm.querySelector('input[name="plan"]:checked').value;
-  const song = document.querySelector('#song').value.trim();
-  if (language === 'pt') {
-    return {subject:planNames.pt[plan].subject+' — '+company, body:'Oi Tomi, tudo bem?\n\n'+planNames.pt[plan].line+'\n\nGravadora/empresa: '+company+(name ? '\nContato: '+name : '')+'\nPrecisamos de: '+assets+(scope ? '\nPara: '+scopeNames.pt[scope.value] : '')+'\nMúsicas por mês: '+volume+'\nData desejada: '+(date || 'A combinar')+(song ? '\nMúsica: '+song : '')+(detail ? '\n\nDetalhes:\n'+detail : '')+(plan === 'sample' ? '\n\nDo que vocês precisam da nossa parte para a amostra?' : '\n\nPode nos mandar o que incluiria, prazo e preço?')+'\n\nObrigado'+(name ? ',\n'+name : '')+'\n'};
-  }
-  if (language === 'en') {
-    return {subject:planNames.en[plan].subject+' — '+company, body:'Hi Tomi,\n\n'+planNames.en[plan].line+'\n\nLabel/company: '+company+(name ? '\nContact: '+name : '')+'\nWe need: '+assets+(scope ? '\nFor: '+scopeNames.en[scope.value] : '')+'\nSongs per month: '+volume+'\nTarget date: '+(date || 'To be agreed')+(song ? '\nSong: '+song : '')+(detail ? '\n\nDetails:\n'+detail : '')+(plan === 'sample' ? '\n\nWhat do you need from us for the sample?' : '\n\nCould you send us what it would include, timing and price?')+'\n\nThanks'+(name ? ',\n'+name : '')+'\n'};
-  }
-  return {subject:planNames.es[plan].subject+' — '+company, body:'Hola Tomi, ¿cómo va?\n\n'+planNames.es[plan].line+'\n\nSello/empresa: '+company+(name ? '\nContacto: '+name : '')+'\nNecesitamos: '+assets+(scope ? '\nPara: '+scopeNames.es[scope.value] : '')+'\nCanciones por mes: '+volume+'\nFecha objetivo: '+(date || 'A acordar')+(song ? '\nCanción: '+song : '')+(detail ? '\n\nDetalle:\n'+detail : '')+(plan === 'sample' ? '\n\n¿Qué necesitan de nuestro lado para la muestra?' : '\n\n¿Nos pasás qué incluiría, para cuándo y el precio?')+'\n\nGracias'+(name ? ',\n'+name : '')+'\n'};
-}
-function updatePreparedInquiry() {
-  const inquiry = buildInquiry();
-  document.querySelector('#prepared-message').value = inquiry.body;
-  document.querySelector('#open-email').href = 'mailto:tomas@genly.pro?subject='+encodeURIComponent(inquiry.subject)+'&body='+encodeURIComponent(inquiry.body);
-}
-briefForm.addEventListener('submit',event => {
-  event.preventDefault();
-  const firstAsset = briefForm.querySelector('input[name="assets"]');
-  companyInput.setCustomValidity(companyInput.value.trim() ? '' : tr('Ingresá tu sello o empresa.','Enter your label or company.','Informe a gravadora ou empresa.'));
-  firstAsset.setCustomValidity(selectedAssets().length ? '' : tr('Elegí al menos un formato.','Choose at least one format.','Escolha pelo menos um formato.'));
-  if (!briefForm.reportValidity()) return;
-  updatePreparedInquiry();
-  briefForm.hidden = true;
-  briefPreview.hidden = false;
-  const prepared = document.querySelector('#prepared-message');
-  prepared.focus();
-  prepared.scrollTop = 0;
-  formStatus.textContent = tr('Listo el borrador. Todavía no se mandó nada.','Here’s your draft. Nothing has been sent.','Rascunho pronto. Nada foi enviado ainda.');
-});
-briefForm.addEventListener('input',event => event.target.setCustomValidity?.(''));
-briefForm.addEventListener('change',() => briefForm.querySelector('input[name="assets"]').setCustomValidity(''));
-document.querySelector('#edit-brief').addEventListener('click',() => {
-  briefPreview.hidden = true;
-  briefForm.hidden = false;
-  companyInput.focus();
-  formStatus.textContent = '';
-});
-document.querySelector('#copy-brief').addEventListener('click',async () => {
-  const message = document.querySelector('#prepared-message');
-  try {
-    if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-    await navigator.clipboard.writeText(message.value);
-    formStatus.textContent = tr('Mensaje copiado. Pegalo en un correo a tomas@genly.pro.','Message copied. Paste it into an email to tomas@genly.pro.','Mensagem copiada. Cole num e-mail para tomas@genly.pro.');
-  } catch {
-    message.focus();
-    message.select();
-    formStatus.textContent = tr('Seleccioná y copiá el mensaje preparado, y envialo a tomas@genly.pro.','Select and copy the prepared message, then email tomas@genly.pro.','Selecione e copie a mensagem pronta e envie para tomas@genly.pro.');
-  }
-});
-
-// Navigation and language.
-function closeMenu() {
-  document.querySelector('#menu-toggle').setAttribute('aria-expanded','false');
-  document.querySelector('#navigation').classList.remove('is-open');
-}
-document.querySelector('#menu-toggle').addEventListener('click',() => {
-  const toggle = document.querySelector('#menu-toggle');
-  const open = toggle.getAttribute('aria-expanded') === 'true';
-  toggle.setAttribute('aria-expanded',String(!open));
-  document.querySelector('#navigation').classList.toggle('is-open',!open);
-});
-document.querySelectorAll('#navigation a').forEach(link => link.addEventListener('click',closeMenu));
-document.addEventListener('keydown',event => {
-  if (event.key === 'Escape' && document.querySelector('#menu-toggle').getAttribute('aria-expanded') === 'true') {
-    closeMenu();
-    document.querySelector('#menu-toggle').focus();
-  }
-});
-function setLanguage(lang) {
-  language = lang;
-  document.documentElement.lang = lang;
-  const copy = {es:spanish, en:english, pt:portuguese}[lang];
-  nodes.forEach(node => {node.innerHTML = copy[node.dataset.i18n];});
-  document.querySelectorAll('[data-lang]').forEach(button => button.setAttribute('aria-pressed',String(button.dataset.lang === lang)));
-  document.title = tr('Genly para sellos — Lyric videos para tu catálogo y lanzamientos','Genly for labels — Lyric videos for your catalog and releases','Genly para gravadoras — Lyric videos para o seu catálogo e lançamentos');
-  document.querySelector('meta[name="description"]').content = tr('Hacemos lyric videos, cortes verticales y miniaturas para sellos. Vos aprobás cada pieza, nosotros la hacemos y revisamos la letra.','We make lyric videos, vertical edits and thumbnails for labels. You approve every piece, we make them and check the lyrics.','Fazemos lyric videos, cortes verticais e miniaturas para gravadoras. Você aprova cada peça, nós produzimos e revisamos a letra.');
-  document.querySelector('#navigation').setAttribute('aria-label',tr('Principal','Main','Principal'));
-  document.querySelector('#menu-toggle').setAttribute('aria-label',tr('Abrir o cerrar menú','Toggle menu','Abrir ou fechar menu'));
-  document.querySelector('#song').placeholder = 'YouTube, Spotify, Drive…';
-  document.querySelector('#detail').placeholder = tr('Qué artistas, qué estética buscan, links que les gusten…','Which artists, what kind of look, links you like…','Quais artistas, que estética procuram, links de que gostam…');
-  companyInput.placeholder = tr('Tu sello','Your label','Sua gravadora');
-  formStatus.textContent = '';
-  briefForm.querySelectorAll('input').forEach(input => input.setCustomValidity(''));
-  syncHeadline();
-  updateReelToggle();
-  setLook(selectedLook);
-  featureVideo.setAttribute('aria-label',tr('Fragmentos de lyric videos con ocho estilos de letra distintos.','Excerpts from lyric videos in eight different lyric styles.','Trechos de lyric videos com oito estilos de letra diferentes.'));
-  document.querySelector('.look-chips').setAttribute('aria-label',tr('Estilos de letra','Lyric styles','Estilos de letra'));
-  if (!briefPreview.hidden) updatePreparedInquiry();
-  closeMenu();
-  const url = new URL(location.href);
-  // En /labels y /gravadoras la ruta ya dice el idioma.
-  const pathLang = location.pathname.startsWith('/labels') ? 'en' : location.pathname.startsWith('/gravadoras') ? 'pt' : 'es';
-  if (lang === pathLang) url.searchParams.delete('lang'); else url.searchParams.set('lang',lang);
-  if (location.protocol !== 'file:') history.replaceState(null,'',url);
-}
-document.querySelectorAll('[data-lang]').forEach(button => button.addEventListener('click',() => setLanguage(button.dataset.lang)));
-
-setupReel();
-setLanguage(language);

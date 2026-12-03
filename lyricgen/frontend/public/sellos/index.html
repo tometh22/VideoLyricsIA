@@ -9,7 +9,7 @@
 <link rel="icon" href="/sellos/assets/brand-icon.png" type="image/png">
 <link rel="preload" href="/sellos/assets/montserrat-extrabold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/sellos/style.css?v=20261112c">
-<script src="/sellos/app.js?v=20261112c" defer></script>
+<script type="module" src="/src/publicSite/studio.js"></script>
 </head>
 <body>
 <a class="skip" href="#main" data-i18n="skip">Saltar al contenido</a>
@@ -27,9 +27,9 @@
     </nav>
     <div class="header-actions">
       <div class="languages" role="group" aria-label="Idioma / Language">
-        <button type="button" data-lang="es" aria-pressed="true">ES</button>
-        <button type="button" data-lang="en" aria-pressed="false">EN</button>
-        <button type="button" data-lang="pt" aria-pressed="false">PT</button>
+        <a href="/sellos" hreflang="es" data-lang="es">ES</a>
+        <a href="/labels" hreflang="en" data-lang="en">EN</a>
+        <a href="/gravadoras" hreflang="pt" data-lang="pt">PT</a>
       </div>
       <a class="header-cta" href="#consulta" data-i18n="navCta">Muestra gratis</a>
       <button id="menu-toggle" type="button" aria-controls="navigation" aria-expanded="false" aria-label="Abrir menú"><span></span><span></span></button>
@@ -62,7 +62,7 @@
 
     <figure class="feature">
       <div class="feature-media">
-        <video id="feature-video" src="/sellos/assets/hero/estilos-genly.mp4" poster="/sellos/assets/hero/estilos-genly.jpg" aria-label="Fragmentos de lyric videos con ocho estilos de letra distintos." width="1280" height="720" autoplay muted loop playsinline preload="auto"></video>
+        <video id="feature-video" src="/sellos/assets/hero/estilos-genly.mp4" poster="/sellos/assets/hero/estilos-genly.jpg" aria-label="Fragmentos de lyric videos con ocho estilos de letra distintos." width="1280" height="720" controls muted loop playsinline preload="none"></video>
       </div>
       <figcaption class="feature-caption">
         <span class="feature-tag"><span class="live" aria-hidden="true"></span><span data-i18n="featureTag">Hecho con Genly</span></span>
@@ -286,7 +286,7 @@
       </li>
     </ol>
     <div class="pricing-notes">
-      <p data-i18n="compareNote"><strong>Para comparar.</strong> Un freelancer cobra entre US$100 y 250 por un lyric video solo, y hacerlo vos en una app sale entre US$30 y 40 por canción. Acá vienen las tres piezas, hechas y revisadas por nosotros.</p>
+      <p data-i18n="termsDate">Tarifas en dólares estadounidenses, revisadas el 3 de diciembre de 2026.</p>
       <p data-i18n="ownNote"><strong>El video es tuyo.</strong> Todo lo que genere en YouTube o en redes es de tu sello. Cobramos por producirlo y no nos quedamos con un porcentaje de las vistas.</p>
     </div>
     <p class="offer-terms" data-i18n="offerTerms">Canciones de hasta 5 minutos. Antes de arrancar te confirmamos por escrito la fecha y qué incluye. Otros formatos, o cambiar la idea una vez aprobada, se cotizan aparte. Impuestos y retenciones van detallados en la propuesta.</p>
@@ -317,7 +317,7 @@
     <div class="contact-copy">
       <p class="kicker"><span class="num">08</span><span data-i18n="contactEyebrow">Escribinos</span></p>
       <h2 id="contact-title" data-i18n="contactTitle">¿Qué tiene en camino tu sello?</h2>
-      <p class="section-body" data-i18n="contactBody">Completá esto y te armamos el mail. Lo revisás y lo mandás vos desde tu correo.</p>
+      <p class="section-body" data-i18n="contactBody">Revisá el brief y enviá tu consulta desde esta página. También podés copiarla o abrir tu correo.</p>
       <ol class="next-steps">
         <li><span>1</span><p data-i18n="next1">Tomi lo lee y te contesta por mail.</p></li>
         <li><span>2</span><p data-i18n="next2">Si pediste la muestra, te decimos qué necesitamos y te la mandamos.</p></li>
@@ -327,7 +327,7 @@
     </div>
 
     <div class="brief-card">
-      <form id="brief" novalidate>
+      <form id="brief" method="post" novalidate>
         <fieldset class="chips-field">
           <legend data-i18n="planLegend">¿Qué querés pedir?</legend>
           <label class="pick"><input type="radio" name="plan" value="sample" checked><span data-i18n="planSample">Muestra gratis</span></label>
@@ -349,7 +349,8 @@
         </fieldset>
         <div class="form-grid">
           <div><label for="company" data-i18n="companyLabel">Sello o empresa</label><input id="company" name="company" autocomplete="organization" maxlength="120" required></div>
-          <div><label for="name" data-i18n="nameLabel">Tu nombre (opcional)</label><input id="name" name="name" autocomplete="name" maxlength="80"></div>
+          <div><label for="name" data-i18n="nameLabel">Tu nombre</label><input id="name" name="name" required autocomplete="name" maxlength="80"></div>
+          <div><label for="email" data-i18n="emailLabel">Email de respuesta</label><input id="email" name="email" type="email" autocomplete="email" maxlength="255" required></div>
           <div><label for="volume" data-i18n="volumeLabel">Canciones por mes</label><select id="volume" name="volume"><option value="1–5">1–5</option><option value="6–25">6–25</option><option value="26–50">26–50</option><option value="51+">51+</option></select></div>
           <div><label for="deadline" data-i18n="deadlineLabel">Fecha objetivo (opcional)</label><input id="deadline" name="deadline" type="date"></div>
         </div>
@@ -357,18 +358,19 @@
         <input id="song" name="song" inputmode="url" maxlength="300" class="song-input">
         <label for="detail" data-i18n="detailLabel">Detalle (opcional)</label>
         <textarea id="detail" name="detail" maxlength="1500" rows="3"></textarea>
-        <button type="submit" class="button primary wide"><span data-i18n="formCta">Armar el mail</span><span aria-hidden="true">→</span></button>
-        <p class="form-note" data-i18n="formNote">Esta página no envía ni guarda nada. Vas a ver el mensaje antes de mandarlo.</p>
+        <button type="submit" disabled class="button primary wide"><span data-i18n="formCta">Revisar consulta</span><span aria-hidden="true">→</span></button>
+        <p class="form-note" data-i18n="formNote">Podés editar el mensaje antes de enviarlo.</p>
       </form>
       <div id="brief-preview" hidden>
-        <div class="preview-head"><h3 data-i18n="previewTitle">Así quedaría tu mail</h3><button id="edit-brief" type="button" class="link-button" data-i18n="editBrief">Editar</button></div>
+        <div class="preview-head"><h3 data-i18n="previewTitle">Revisá tu consulta</h3><button id="edit-brief" type="button" class="link-button" data-i18n="editBrief">Editar</button></div>
         <label for="prepared-message" data-i18n="preparedLabel">Mensaje</label>
-        <textarea id="prepared-message" readonly rows="11"></textarea>
+        <textarea id="prepared-message" maxlength="5000" rows="11"></textarea>
         <div class="preview-actions">
+          <button id="send-lead" type="button" class="button primary" data-i18n="sendLead">Enviar consulta a Genly</button>
           <a id="open-email" class="button primary" href="mailto:tomas@genly.pro"><span data-i18n="openEmail">Abrir mi correo</span><span aria-hidden="true">↗</span></a>
           <button id="copy-brief" type="button" class="button ghost" data-i18n="copyBrief">Copiar el mensaje</button>
         </div>
-        <p class="form-note" data-i18n="previewNote">Se abre tu correo con el mensaje para tomas@genly.pro. Lo mandás vos.</p>
+        <p class="form-note" data-i18n="previewNote">También podés enviar la consulta desde tu correo.</p>
       </div>
       <p id="form-status" role="status" aria-live="polite"></p>
     </div>
