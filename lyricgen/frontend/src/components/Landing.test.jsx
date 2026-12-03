@@ -60,16 +60,18 @@ describe("Landing", () => {
     expect(mode).toHaveValue("managed");
   });
 
-  it("muestra en el hero el loop de estilos nuevos, en autoplay y mudo", () => {
+  it("ofrece el video sin precargarlo en una pantalla estrecha", () => {
     renderLanding();
 
     const video = document.querySelector(".hm-feature video");
     expect(video).toHaveAttribute("src", "/landing/hero/estilos-genly.mp4");
-    expect(video).toHaveAttribute("poster", "/landing/hero/estilos-genly.jpg");
+    expect(video).toHaveAttribute("poster", "/landing/hero/estilos-genly-640.jpg");
     expect(video).toHaveAttribute("aria-label", "Fragmentos de lyric videos con ocho estilos de letra distintos.");
     expect(video).toHaveAttribute("width", "1280");
     expect(video).toHaveAttribute("height", "720");
-    expect(video.autoplay).toBe(true);
+    expect(video.autoplay).toBe(false);
+    expect(video.preload).toBe("none");
+    expect(video.controls).toBe(true);
     expect(video.muted).toBe(true);
     expect(video.loop).toBe(true);
     const caption = document.querySelector(".hm-feature figcaption");
@@ -91,7 +93,7 @@ describe("Landing", () => {
       renderLanding();
       const video = document.querySelector(".hm-feature video");
       expect(video.autoplay).toBe(false);
-      expect(video).toHaveAttribute("poster", "/landing/hero/estilos-genly.jpg");
+      expect(video).toHaveAttribute("poster", "/landing/hero/estilos-genly-640.jpg");
     } finally {
       window.matchMedia = original;
     }
@@ -169,7 +171,7 @@ describe("Landing", () => {
     expect(screen.getByRole("heading", { level: 3, name: "And art tracks too" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cut-out" })).toBeInTheDocument();
     expect(screen.getByAltText("Arc lyric style")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /see label pricing/i })).toHaveAttribute("href", "/sellos");
+    expect(screen.getByRole("link", { name: /see label pricing/i })).toHaveAttribute("href", "/labels");
     expect(document.querySelector(".hm-feature video")).toHaveAttribute("aria-label", "Excerpts from lyric videos in eight different lyric styles.");
 
     await user.click(screen.getAllByRole("button", { name: "pt" })[0]);
@@ -177,7 +179,7 @@ describe("Landing", () => {
     expect(screen.getByRole("heading", { level: 2, name: "Por que um lyric video" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Duotom" })).toBeInTheDocument();
     expect(screen.getByAltText("Estilo de letra Arco")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /ver preços para gravadoras/i })).toHaveAttribute("href", "/sellos");
+    expect(screen.getByRole("link", { name: /ver preços para gravadoras/i })).toHaveAttribute("href", "/gravadoras");
   });
 
   it("envía el CTA público al acceso existente sin cambiar rutas", async () => {

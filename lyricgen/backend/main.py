@@ -42,6 +42,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from marketing import Attribution, CreateLeadRequest, PublicInteraction, count_interaction, persist_lead
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -1505,7 +1506,7 @@ class LoginRequest(BaseModel):
     password: str = Field(..., max_length=200)  # validado por bcrypt en handler
 
 
-class RegisterRequest(BaseModel):
+class RegisterRequest(Attribution):
     username: str = Field(..., max_length=100)
     password: str = Field(..., max_length=200)
     email: str = Field(default="", max_length=255)  # DB column VARCHAR(255)
@@ -1535,15 +1536,6 @@ class DeleteAccountRequest(BaseModel):
 
 class CreateAPIKeyRequest(BaseModel):
     name: str = Field(..., max_length=100)  # DB column VARCHAR(100)
-
-
-class CreateLeadRequest(BaseModel):
-    # Public landing form. max_length aligned with sales_leads columns.
-    name: str = Field(..., max_length=255)
-    email: str = Field(..., max_length=255)
-    company: str = Field(default="", max_length=255)
-    volume: str = Field(default="", max_length=100)
-    message: str = Field(default="", max_length=5000)
 
 
 @app.post("/auth/login")
@@ -1596,6 +1588,13 @@ async def login(body: LoginRequest, request: Request, db: Session = Depends(get_
     }
 
 
+@app.post("/api/marketing/interactions", status_code=204)
+@limiter.limit("60/minute")
+async def public_interaction(body: PublicInteraction, request: Request, db: Session = Depends(get_db)):
+    count_interaction(db, body)
+    return Response(status_code=204)
+
+
 @app.post("/api/leads")
 @limiter.limit("5/minute")
 async def create_lead(body: CreateLeadRequest, request: Request, db: Session = Depends(get_db)):
@@ -1604,28 +1603,13 @@ async def create_lead(body: CreateLeadRequest, request: Request, db: Session = D
     Persists the lead and emails the sales inbox asynchronously. Returns
     200 even if the email fails — the DB row is the source of truth.
     """
-    name = body.name.strip()
-    email = body.email.strip()
-    if not name or "@" not in email:
-        raise HTTPException(status_code=400, detail="Name and a valid email are required")
-
-    lead = SalesLead(
-        name=name,
-        email=email,
-        company=(body.company or "").strip() or None,
-        volume=(body.volume or "").strip() or None,
-        message=(body.message or "").strip() or None,
-        ip_address=request.client.host if request.client else None,
-    )
-    db.add(lead)
-    db.commit()
-
-    threading.Thread(
-        target=emails.send_lead_notification,
-        args=(name, lead.company or "", email, lead.volume or "", lead.message or ""),
-        daemon=True,
-    ).start()
-
+    lead, created = persist_lead(db, body, request.client.host if request.client else None)
+    if created:
+        threading.Thread(
+            target=emails.send_lead_notification,
+            args=(lead.name, lead.company or "", lead.email, lead.volume or "", lead.message or "", lead.id),
+            daemon=True,
+        ).start()
     return {"ok": True}
 
 
@@ -1673,6 +1657,7 @@ async def register(body: RegisterRequest, request: Request, db: Session = Depend
     # Audit
     db.add(AuditLog(
         user_id=user.id, action="auth.register",
+        detail={"entry_page": body.entry_page, "language": body.language, "source": body.source},
         ip_address=request.client.host if request.client else None,
     ))
     db.commit()

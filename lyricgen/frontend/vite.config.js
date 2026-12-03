@@ -1,11 +1,19 @@
+import { publicSite } from "./scripts/public-vite.mjs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { visualizer } from "rollup-plugin-visualizer";
 
 export default defineConfig({
+  // Branch previews can inherit the production API from the Vercel project.
+  // Never send a preview registration or Studio inquiry to the live database.
+  define: process.env.VERCEL_ENV === "preview" &&
+    (!process.env.VITE_API_URL || new URL(process.env.VITE_API_URL, "http://localhost").hostname === "api.genly.pro")
+    ? { "import.meta.env.VITE_API_URL": JSON.stringify("https://api-staging.genly.pro") }
+    : {},
   worker: { format: "es" },
   plugins: [
     react(),
+    publicSite(),
     // 2026-05-31 perf: write dist/stats.html on every build with the
     // gzip+brotli size breakdown per chunk. Opt-in via ANALYZE=1 so
     // the default `vite build` stays light for Vercel CI; locally run
@@ -21,7 +29,9 @@ export default defineConfig({
     }),
   ].filter(Boolean),
   build: {
+    manifest: true,
     rollupOptions: {
+      input: { app: "index.html", marketing: "marketing.html", studio: "src/publicSite/studio.js", entry: "src/publicSite/entry.js" },
       output: {
         // Stable shared chunks keep the app shell small and let browsers cache
         // large, rarely-changing catalogs/SDKs independently of product code.
@@ -40,6 +50,8 @@ export default defineConfig({
     allowedHosts: true,
     proxy: {
       "/team/": "http://localhost:8000",
+      "/api/marketing/interactions": "http://localhost:8000",
+      "/api/leads": "http://localhost:8000",
       "/auth": "http://localhost:8000",
       "/upload": "http://localhost:8000",
       "/transcribe": "http://localhost:8000",
