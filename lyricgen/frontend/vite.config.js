@@ -44,6 +44,7 @@ export default defineConfig({
     allowedHosts: true,
     proxy: {
       "/team/": "http://localhost:8000",
+      "/api/marketing/interactions": "http://localhost:8000",
       "/api/leads": "http://localhost:8000",
       "/auth": "http://localhost:8000",
       "/upload": "http://localhost:8000",

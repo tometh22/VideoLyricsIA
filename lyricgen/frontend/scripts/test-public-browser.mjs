@@ -1,6 +1,7 @@
 // Run against npm run preview or a Vercel preview. All form submissions here
 // are intercepted: this smoke test must not create leads or send email.
 import assert from "node:assert/strict";
+import AxeBuilder from "@axe-core/playwright";
 import { chromium } from "@playwright/test";
 import { pages } from "../src/publicSite/catalog.js";
 
@@ -10,17 +11,27 @@ const extraHTTPHeaders = process.env.VERCEL_AUTOMATION_BYPASS_SECRET
   ? {"x-vercel-protection-bypass": process.env.VERCEL_AUTOMATION_BYPASS_SECRET} : {};
 const client = await browser.newContext({baseURL, extraHTTPHeaders});
 const errors = [];
+async function checkAccessibility(page) {
+  const {violations} = await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa","wcag21aa"]).analyze();
+  assert.deepEqual(violations.map(v=>({rule:v.id,targets:v.nodes.map(n=>n.target)})), [], page.url());
+}
 try {
+  await client.route("**/api/marketing/interactions", route => route.fulfill({status:204}));
   const page = await client.newPage();
+  await page.emulateMedia({reducedMotion:"reduce"});
   page.on("pageerror", err=>errors.push(err.message));
   for (const lang of ["es","en","pt"]) {
     await page.goto(pages.home[lang]);
     await page.locator(".hm-menu-trigger, .hm-language a").first().waitFor({state:"attached"});
     assert.equal(await page.locator("html").getAttribute("lang"),lang);
     assert.ok(await page.getByRole("heading",{level:1}).isVisible());
+    await checkAccessibility(page);
+    await page.keyboard.press("Tab");
+    assert.ok(await page.locator(":focus").count());
     await page.locator(".hm-hero__actions a").last().click();
     await page.waitForURL(url=>url.pathname===pages.studio[lang]);
     assert.equal(await page.locator("html").getAttribute("lang"),lang);
+    await checkAccessibility(page);
     await page.locator("#name").fill("Studio QA");
     await page.locator("#email").fill("qa@example.org");
     await page.locator("#company").fill("Example");
@@ -50,6 +61,7 @@ try {
   const timings = [];
   for (let i=0;i<5;i++) {
     const ctx = await browser.newContext({baseURL,extraHTTPHeaders, viewport:{width:390,height:844},deviceScaleFactor:2,isMobile:true,hasTouch:true,serviceWorkers:"block"});
+    await ctx.route("**/api/marketing/interactions", route => route.fulfill({status:204}));
     const mobile = await ctx.newPage();
     const cdp = await ctx.newCDPSession(mobile);
     await cdp.send("Network.enable");

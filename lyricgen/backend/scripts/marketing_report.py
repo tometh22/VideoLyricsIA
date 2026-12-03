@@ -19,7 +19,8 @@ def report(connection, end, days, stages=None):
               a.user_id, a.detail->>'entry_page', a.detail->>'language', a.detail->>'source',
               EXISTS(SELECT 1 FROM jobs j WHERE j.user_id=a.user_id
                        AND j.created_at>=a.created_at AND j.created_at<%s
-                       AND j.campaign_id IS NULL)
+                       AND j.campaign_id IS NULL AND j.workload_class='interactive'
+                       AND j.status NOT LIKE 'bg_preview%%' AND j.status <> 'awaiting_upload')
             FROM audit_log a WHERE a.action='auth.register'
               AND a.created_at >= %s AND a.created_at < %s
             ORDER BY a.user_id,a.created_at
@@ -47,7 +48,15 @@ def report(connection, end, days, stages=None):
                     count(product, entry, lang, source, "qualified")
                 if stages.get(lead_id) == "pilot":
                     count(product, entry, lang, source, "pilots")
-    return {"start_utc": str(start), "end_utc_exclusive": str(end),
+        cursor.execute("SELECT to_regclass('marketing_counts')")
+        interactions = []
+        if cursor.fetchone()[0]:
+            cursor.execute("""
+                SELECT page, source, action, sum(total) FROM marketing_counts
+                WHERE day >= %s AND day < %s GROUP BY page, source, action ORDER BY 1,2,3
+            """, (start, end))
+            interactions = [dict(page=p, source=s, action=a, total=int(n)) for p,s,a,n in cursor]
+    return {"interactions": interactions, "start_utc": str(start), "end_utc_exclusive": str(end),
             "crm_reconciled": stages is not None, "groups": [
                 dict(product=k[0], entry_page=k[1], language=k[2], source=k[3], **v)
                 for k,v in sorted(groups.items())]}

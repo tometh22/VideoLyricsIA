@@ -1,5 +1,5 @@
 import "./entry";
-import { entryAttribution } from "./attribution";
+import { entryAttribution, countInteraction } from "./attribution";
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 // /labels y /gravadoras son las direcciones en inglés y portugués de la misma página.
 const language = document.documentElement.lang;
@@ -57,6 +57,7 @@ if (reducedMotion || matchMedia("(max-width: 768px)").matches) {
   featureVideo.preload = 'none';
   featureVideo.pause();
 } else {
+  featureVideo.poster = "/sellos/assets/hero/estilos-genly.jpg";
   featureVideo.autoplay = true;
   featureVideo.play().catch(() => {});
 }
@@ -186,6 +187,7 @@ briefForm.addEventListener('submit',event => {
   firstAsset.setCustomValidity(selectedAssets().length ? '' : tr('Elegí al menos un formato.','Choose at least one format.','Escolha pelo menos um formato.'));
   if (!briefForm.reportValidity()) return;
   updatePreparedInquiry();
+  countInteraction("draft_prepared");
   briefForm.hidden = true;
   briefPreview.hidden = false;
   const prepared = document.querySelector('#prepared-message');
@@ -206,6 +208,7 @@ document.querySelector('#copy-brief').addEventListener('click',async () => {
   try {
     if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
     await navigator.clipboard.writeText(message.value);
+    countInteraction("copy_brief");
     formStatus.textContent = tr('Mensaje copiado. Pegalo en un correo a tomas@genly.pro.','Message copied. Paste it into an email to tomas@genly.pro.','Mensagem copiada. Cole num e-mail para tomas@genly.pro.');
   } catch {
     message.focus();
@@ -243,6 +246,7 @@ const send = document.querySelector('#send-lead');
 let attempt;
 let lastPayload;
 prepared.addEventListener('input', updateEmailLink);
+document.querySelector('#open-email').addEventListener('click', () => countInteraction("open_email"));
 send.addEventListener('click', async () => {
   if (send.disabled) return;
   const payload = {

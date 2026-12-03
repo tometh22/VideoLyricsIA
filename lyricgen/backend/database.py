@@ -2271,6 +2271,16 @@ class TranscriptionCache(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class MarketingCount(Base):
+    """Daily public funnel counts, with no visitor or account identifiers."""
+    __tablename__ = "marketing_counts"
+    day = Column(Date, primary_key=True)
+    action = Column(String(24), primary_key=True)
+    page = Column(String(120), primary_key=True)
+    source = Column(String(16), primary_key=True)
+    total = Column(Integer, nullable=False)
+
+
 class SalesLead(Base):
     """Public sales/contact form submissions from the landing page.
     Captured by the unauthenticated POST /api/leads endpoint and also

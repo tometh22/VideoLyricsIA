@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.227] - 2026-12-03
+
+- Genly Platform y Studio tienen páginas públicas en tres idiomas, con una guía de sincronización y una demo original descargable.
+- Los sellos pueden revisar y enviar su consulta desde la web. Las consultas confirmadas y las activaciones de Platform se miden por separado.
+
 ## [1.1.226] - 2026-12-01
 
 ### Changed

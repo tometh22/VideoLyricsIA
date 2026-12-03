@@ -65,7 +65,7 @@ describe("Landing", () => {
 
     const video = document.querySelector(".hm-feature video");
     expect(video).toHaveAttribute("src", "/landing/hero/estilos-genly.mp4");
-    expect(video).toHaveAttribute("poster", "/landing/hero/estilos-genly.jpg");
+    expect(video).toHaveAttribute("poster", "/landing/hero/estilos-genly-640.jpg");
     expect(video).toHaveAttribute("aria-label", "Fragmentos de lyric videos con ocho estilos de letra distintos.");
     expect(video).toHaveAttribute("width", "1280");
     expect(video).toHaveAttribute("height", "720");
@@ -93,7 +93,7 @@ describe("Landing", () => {
       renderLanding();
       const video = document.querySelector(".hm-feature video");
       expect(video.autoplay).toBe(false);
-      expect(video).toHaveAttribute("poster", "/landing/hero/estilos-genly.jpg");
+      expect(video).toHaveAttribute("poster", "/landing/hero/estilos-genly-640.jpg");
     } finally {
       window.matchMedia = original;
     }

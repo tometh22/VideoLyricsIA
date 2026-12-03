@@ -1,14 +1,26 @@
-import React from "react";
+import React, { useState } from "react";
+import { bannerDismissKey } from "../lib/serviceStatus";
 import { hydrateRoot } from "react-dom/client";
 import Landing from "../components/LandingView";
-import { rememberEntry } from "./attribution";
+import { rememberEntry, countInteraction } from "./attribution";
 import { useServiceStatusSummary } from "../hooks/useServiceStatusSummary";
 
 export function PublicHome({ lang }) {
   const summary = useServiceStatusSummary();
   const status = { es: "Ver estado del servicio", en: "View service status", pt: "Ver status do serviço" }[lang];
-  const banner = summary?.banner && <aside className="hm-shell" role="status">
-    <a href="/status">{summary.incident?.title} {status}</a>
+  const [dismissed, setDismissed] = useState(null);
+  const key = bannerDismissKey(summary);
+  let stored = false;
+  try { stored = !!key && localStorage.getItem(key) === "1"; } catch { /* optional */ }
+  const autoTitle = {es:"Problemas en el servicio", en:"Service disruption", pt:"Problemas no serviço"}[lang];
+  const close = {es:"Cerrar",en:"Dismiss",pt:"Fechar"}[lang];
+  const banner = summary?.banner && key && dismissed !== key && !stored && <aside className="hm-shell hm-incident" role="status">
+    <strong>{summary.incident?.title || autoTitle}</strong>
+    <a href={summary.incident ? "/status?incident=" + encodeURIComponent(summary.incident.id) : "/status"}>{status}</a>
+    <button type="button" aria-label={close} onClick={() => {
+      try { localStorage.setItem(key, "1"); } catch { /* optional */ }
+      setDismissed(key);
+    }}>×</button>
   </aside>;
   return <Landing lang={lang} banner={banner} />;
 }
@@ -18,17 +30,19 @@ if (typeof document !== "undefined") {
   let loggedIn = false;
   try {
     loggedIn = !!localStorage.getItem("genly_token");
-    localStorage.setItem("genly_lang", lang);
+    if (!loggedIn) localStorage.setItem("genly_lang", lang);
   } catch { /* Public pages work without storage. */ }
   if (loggedIn) location.replace("/dashboard");
   else {
-    if (["genly.pro", "www.genly.pro"].includes(location.hostname)
-        && import.meta.env.VITE_PUBLIC_HOST_REDIRECTS === "1" && navigator.cookieEnabled
-        && !document.cookie.includes("genly_public_guest=1")) {
-      document.cookie = "genly_public_guest=1; Path=/; Max-Age=90; SameSite=Lax; Secure";
-      if (document.cookie.includes("genly_public_guest=1")) location.reload();
+    const url = new URL(location.href);
+    const historic = ["genly.pro", "www.genly.pro"].includes(url.hostname);
+    if (historic && import.meta.env.VITE_PUBLIC_HOST_REDIRECTS === "1" && !url.searchParams.has("genly_guest")) {
+      url.searchParams.set("genly_guest", "1");
+      location.replace(url.href);
+    } else {
+      rememberEntry();
+      countInteraction("view");
     }
-    rememberEntry();
     hydrateRoot(document.getElementById("root"), <PublicHome lang={lang} />);
   }
 }

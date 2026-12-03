@@ -38,3 +38,18 @@ def test_concurrent_replay_has_one_notification_owner(tmp_path):
 def test_attribution_rejects_personal_or_secret_data():
     with pytest.raises(ValidationError):
         CreateLeadRequest(name="Demo", email="a@b.com", entry_page="/?reset_password=secret")
+
+
+def test_public_actions_are_aggregate_counters(tmp_path):
+    from database import MarketingCount
+    from marketing import PublicInteraction, count_interaction
+
+    engine = create_engine(f"sqlite:///{tmp_path}/counts.db")
+    MarketingCount.__table__.create(engine)
+    with Session(engine) as db:
+        event = PublicInteraction(action="draft_prepared", page="/labels")
+        count_interaction(db, event)
+        count_interaction(db, event)
+        assert db.query(MarketingCount).one().total == 2
+        with pytest.raises(ValidationError):
+            PublicInteraction(action="lead_received", page="/labels")

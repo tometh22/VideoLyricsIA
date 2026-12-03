@@ -42,7 +42,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
-from marketing import Attribution, CreateLeadRequest, persist_lead
+from marketing import Attribution, CreateLeadRequest, PublicInteraction, count_interaction, persist_lead
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -1589,6 +1589,13 @@ async def login(body: LoginRequest, request: Request, db: Session = Depends(get_
             },
         },
     }
+
+
+@app.post("/api/marketing/interactions", status_code=204)
+@limiter.limit("60/minute")
+async def public_interaction(body: PublicInteraction, request: Request, db: Session = Depends(get_db)):
+    count_interaction(db, body)
+    return Response(status_code=204)
 
 
 @app.post("/api/leads")

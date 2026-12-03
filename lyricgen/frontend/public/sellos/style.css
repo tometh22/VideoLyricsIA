@@ -183,7 +183,7 @@ h2 .accent { background: var(--gradient-brand); -webkit-background-clip: text; b
 /* Delivery (paper) */
 .delivery { padding: clamp(88px, 11vw, 140px) 0; background: var(--paper); color: var(--paper-ink); }
 .delivery .kicker { color: var(--paper-muted); }
-.delivery .kicker .num { color: var(--violet); }
+.delivery .kicker .num { color: #5839d2; }
 .delivery .section-body { color: var(--paper-muted); }
 .delivery-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: clamp(40px, 6vw, 96px); align-items: center; }
 .formats { margin-top: 44px; border-top: 1px solid rgba(17, 18, 25, .14); }
@@ -237,7 +237,7 @@ h2 .accent { background: var(--gradient-brand); -webkit-background-clip: text; b
 /* Pricing (paper) */
 .pricing { padding: clamp(88px, 11vw, 140px) 0; background: var(--paper); color: var(--paper-ink); }
 .pricing .kicker { color: var(--paper-muted); }
-.pricing .kicker .num { color: var(--violet); }
+.pricing .kicker .num { color: #5839d2; }
 .pricing .section-body { margin-top: 0; color: var(--paper-muted); }
 .pricing-head { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 24px 64px; align-items: end; margin-bottom: 52px; }
 .chip { padding: 5px 10px; border: 1px solid rgba(17, 18, 25, .16); border-radius: 999px; font-size: 11.5px; letter-spacing: .02em; text-transform: none; font-weight: 600; }
@@ -258,7 +258,7 @@ h2 .accent { background: var(--gradient-brand); -webkit-background-clip: text; b
 .plan-list li::before { content: ""; position: absolute; left: 2px; top: .5em; width: 10px; height: 5px; border-left: 2px solid var(--violet); border-bottom: 2px solid var(--violet); transform: rotate(-45deg); }
 .plan-tiers { margin-top: 18px; border-top: 1px solid rgba(17, 18, 25, .1); }
 .plan-tiers li { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid rgba(17, 18, 25, .1); font-size: 15px; }
-.plan-tiers b { font-family: var(--mono); font-weight: 600; color: var(--violet); white-space: nowrap; }
+.plan-tiers b { font-family: var(--mono); font-weight: 600; color: #5839d2; white-space: nowrap; }
 .plan-pay { margin-top: 18px; color: var(--paper-muted); font-size: 14px; line-height: 1.5; }
 .plan .button { width: 100%; justify-content: space-between; margin-top: auto; }
 .plan > :nth-last-child(2) { margin-bottom: 24px; }

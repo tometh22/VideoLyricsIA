@@ -1,10 +1,12 @@
 """Public attribution is categorical. Never persist referrers or query strings."""
+from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import text
 
 from database import SalesLead
 
@@ -20,6 +22,22 @@ class Attribution(BaseModel):
     entry_page: EntryPage | None = None
     language: Literal["es", "en", "pt"] | None = None
     source: Literal["google", "bing", "chatgpt", "copilot", "perplexity", "other", "unknown"] = "unknown"
+
+
+class PublicInteraction(BaseModel):
+    action: Literal["view", "draft_prepared", "copy_brief", "open_email"]
+    page: EntryPage
+    source: Literal["google", "bing", "chatgpt", "copilot", "perplexity", "other", "unknown"] = "unknown"
+
+
+def count_interaction(db, event):
+    db.execute(text("""
+        INSERT INTO marketing_counts (day, action, page, source, total)
+        VALUES (:day, :action, :page, :source, 1)
+        ON CONFLICT (day, action, page, source)
+        DO UPDATE SET total = marketing_counts.total + 1
+    """), {**event.model_dump(), "day": datetime.now(timezone.utc).date()})
+    db.commit()
 
 
 class CreateLeadRequest(Attribution):

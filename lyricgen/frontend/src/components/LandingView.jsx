@@ -623,7 +623,7 @@ export default function Landing({ lang, setLang, banner, onStart, onLogin, isLog
             <figure className="hm-feature">
               <div className="hm-feature__media">
                 {/* Con movimiento reducido queda la imagen fija del mismo fragmento. */}
-                <video key={reducedMotion ? "still" : "motion"} src={HERO_CLIP.src} poster={HERO_CLIP.poster} aria-label={c.featureAlt} width="1280" height="720" controls={!wide || reducedMotion} autoPlay={wide && !reducedMotion} muted loop playsInline preload={wide && !reducedMotion ? "metadata" : "none"} />
+                <video key={reducedMotion ? "still" : "motion"} src={HERO_CLIP.src} poster={wide ? HERO_CLIP.poster : "/landing/hero/estilos-genly-640.jpg"} aria-label={c.featureAlt} width="1280" height="720" controls={!wide || reducedMotion} autoPlay={wide && !reducedMotion} muted loop playsInline preload={wide && !reducedMotion ? "metadata" : "none"} />
               </div>
               <figcaption>
                 <span className="hm-feature__tag"><span className="hm-live" aria-hidden="true" />{c.featureTag}</span>
@@ -673,7 +673,7 @@ export default function Landing({ lang, setLang, banner, onStart, onLogin, isLog
           </div>
           <div className={`hm-reel${reducedMotion ? "" : " is-moving"}${reelPaused ? " is-paused" : ""}`}>
             {WORK.map((row, rowIndex) => (
-              <div key={rowIndex} className={`hm-reel__row${rowIndex === 1 ? " is-reverse" : ""}`}>
+              <div key={rowIndex} tabIndex={reducedMotion ? 0 : undefined} className={`hm-reel__row${rowIndex === 1 ? " is-reverse" : ""}`}>
                 <ul className="hm-reel__track">
                   {row.map((item) => <WorkCard key={item.id} item={item} />)}
                   {!reducedMotion && row.map((item) => <WorkCard key={`${item.id}-copy`} item={item} hidden />)}

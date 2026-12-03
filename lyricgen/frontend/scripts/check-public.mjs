@@ -38,5 +38,5 @@ assert.equal(resolvePublicRequest(new URL(origin+"/labels/?lang=pt&utm_source=bi
 assert.equal(resolvePublicRequest(new URL(origin+"/privacy")).redirect,origin+"/privacidad#en");
 assert.equal(resolvePublicRequest(new URL(origin+"/not-real")),null);
 assert.equal(resolvePublicRequest(new URL("https://genly.pro/"),{redirectHosts:true}).file,"/index.html");
-assert.equal(resolvePublicRequest(new URL("https://genly.pro/"),{redirectHosts:true,anonymousRoot:true}).redirect,origin+"/");
+assert.equal(resolvePublicRequest(new URL("https://genly.pro/?genly_guest=1"),{redirectHosts:true}).redirect,origin+"/");
 console.log("Verified HTML, metadata, links, sitemap and redirects for "+publicPaths.length+" pages.");

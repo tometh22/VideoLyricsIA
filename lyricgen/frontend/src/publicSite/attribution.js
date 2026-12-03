@@ -29,3 +29,13 @@ export function rememberEntry() {
     sessionStorage.setItem(key, JSON.stringify({ entry_page: location.pathname, language: document.documentElement.lang, source }));
   } catch { /* Attribution is optional. */ }
 }
+
+// Anonymous, bounded counters. Failure cannot block a CTA or change lead state.
+export function countInteraction(action) {
+  if (!publicPaths.includes(location.pathname) || navigator.globalPrivacyControl) return;
+  void fetch((import.meta.env.VITE_API_URL || "") + "/api/marketing/interactions", {
+    method: "POST", keepalive: true, credentials: "omit", referrerPolicy: "no-referrer",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({action, page: location.pathname, source: entryAttribution().source || "unknown"}),
+  }).catch(() => {});
+}
