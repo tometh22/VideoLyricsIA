@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="es">
+  <head><meta charset="utf-8"><title>Native lyric preview test</title></head>
+  <body>
+    <div id="preview-proof" style="position:fixed;inset:10px auto auto 10px;width:768px;background:black"></div>
+    <script type="module">
+      import React from "react";
+      import { createRoot } from "react-dom/client";
+      import "/src/index.css";
+      import { I18nProvider } from "/src/i18n.jsx";
+      import NativeLyricPreview from "/src/components/NativeLyricPreview.jsx";
+
+      const preview = React.createElement(NativeLyricPreview, {
+        segments: [{ start: 0, end: 3, text: "¡Si es bueno para mí, es malo para vos!" }],
+        settings: { font: "montserrat-bold", font_scale: 1.5 },
+        jobId: "proof",
+        request: (url, options) => fetch(url, options),
+        currentTime: 1,
+      });
+      createRoot(document.getElementById("preview-proof")).render(React.createElement(I18nProvider, null, preview));
+    </script>
+  </body>
+</html>

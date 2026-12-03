@@ -13,7 +13,14 @@ export function publicSite() {
         try {
           const url = new URL(req.url,"http://localhost");
           const route = resolvePublicRequest(url);
-          if (!route) return next();
+          if (!route) {
+            // Document navigation uses the editor entry even when a path such
+            // as /settings also has a same-origin JSON API behind Vite.
+            if (req.headers.accept?.includes("text/html") && applicationRoutes.some(pattern=>pattern.test(url.pathname))) {
+              req.url = "/index.html" + url.search;
+            }
+            return next();
+          }
           if (route.redirect) {
             const dest = new URL(route.redirect);
             res.writeHead(308,{Location:dest.pathname+dest.search+dest.hash}).end();
