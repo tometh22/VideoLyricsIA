@@ -516,13 +516,28 @@ def test_render_capacity_reuses_the_current_final_review_slot(db, monkeypatch, c
         db.commit()
         batch.enforce_render_capacity(db, candidate, correction=True)
 
-    # Corrections still share the bounded render window.
-    other.status = "editing"
+    # A full window of new renders blocks another new video. A repair of a
+    # video that already exists does not take a slot and is not refused.
     monkeypatch.setattr(batch, "RENDER_WINDOW", 1)
-    db.commit()
-    with pytest.raises(HTTPException) as exc:
+    other.status = "rendering"
+    for status in ("pending_review", "done", "rejected"):
+        candidate.status = status
+        db.commit()
         batch.enforce_render_capacity(db, candidate, correction=True)
-    assert exc.value.detail["code"] == "batch_render_window_full"
+    # A completed campaign still accepts those repairs. A new generation is
+    # only legal while the campaign is active, and the window still stops it.
+    campaign.status = "active"
+    candidate.status = "lyrics_approved"
+    for active_status in ("queued", "processing", "background_generating", "rendering"):
+        other.status = active_status
+        db.commit()
+        with pytest.raises(HTTPException) as exc:
+            batch.enforce_render_capacity(db, candidate)
+        assert exc.value.detail["code"] == "batch_render_window_full"
+    # An in-flight repair stays in "editing" and must not fill that window.
+    other.status = "editing"
+    db.commit()
+    batch.enforce_render_capacity(db, candidate)
 
     other.status = "pending_review"
     candidate.status = "lyrics_approved"
