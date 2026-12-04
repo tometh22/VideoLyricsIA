@@ -149,12 +149,12 @@ describe("Landing", () => {
     const [platform, studio] = document.querySelectorAll("#para-quien .hm-path");
     expect(platform.textContent).not.toMatch(/canvas|art track/i);
     const studioPoints = [...studio.querySelectorAll(".hm-checks li")].map((li) => li.textContent);
-    expect(studioPoints.slice(-2)).toEqual(["También Canvas de Spotify, art tracks y entrega en ProRes", "Precio según volumen"]);
+    expect(studioPoints.slice(-2)).toEqual(["Canvas de Spotify en el piloto. También ofrecemos art tracks y entrega en ProRes.", "Precio según volumen"]);
     expect(within(studio).getByRole("link", { name: /ver precios para sellos/i })).toHaveAttribute("href", "/sellos");
 
     expect(document.querySelector("#como-funciona").textContent).not.toMatch(/canvas/i);
     const faq = screen.getByText("¿Qué me llevo por cada canción?").closest("details");
-    expect(faq).toHaveTextContent("Si producimos para tu sello con Genly Studio, también el Canvas de Spotify");
+    expect(faq).toHaveTextContent("El piloto de Genly Studio incluye también un Canvas de Spotify por canción");
   });
 
   it("mantiene la experiencia multilingüe y actualiza el metadata visible", async () => {
