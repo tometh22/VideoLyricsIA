@@ -24,6 +24,17 @@ for (const [kind, variants] of Object.entries(pages)) {
       assert.ok(d.querySelector('a[href="/login?mode=register"]'));
       assert.ok(!d.querySelector('link[href*="sample-reef"],link[href*="i18n-"],link[href*="tour-vendor"],link[href*="fonts.googleapis"]'));
     }
+    if (kind === "studio") {
+      const pilot = d.querySelector(".plan.featured");
+      assert.equal(pilot.querySelector(".plan-price strong").textContent, "25", path);
+      const description = pilot.querySelector(".plan-desc").textContent;
+      assert.match(description, /\b5\b.*\b5\b.*\b4\b.*\b20\b/, path);
+      const files = [...pilot.querySelectorAll('.plan-list [data-i18n^="inc"]')];
+      assert.equal(files.length, 4, path);
+      assert.ok(files.every(file => /^5\s/.test(file.textContent)), path);
+      const canvas = pilot.querySelector('[data-i18n="incCanvas"]').textContent;
+      assert.ok(canvas.includes(d.querySelector('#entrega [data-i18n="fCanvas"]').textContent), path);
+    }
     for (const a of d.querySelectorAll("a[href]")) {
       const u = new URL(a.href);
       if (u.origin!==origin || publicPaths.includes(u.pathname) || applicationRoutes.some(r=>r.test(u.pathname))) continue;
