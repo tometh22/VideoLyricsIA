@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.228] - 2026-12-04
+
+- La oferta del piloto de Genly Studio aclara en los tres idiomas que incluye 5 canciones y 20 archivos, con un Canvas de Spotify por canción, a USD 25 por canción.
+
 ## [1.1.227] - 2026-12-03
 
 - Genly Platform y Studio tienen páginas públicas en tres idiomas, con una guía de sincronización y una demo original descargable.
