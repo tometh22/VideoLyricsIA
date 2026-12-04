@@ -1040,6 +1040,20 @@ def _build_events(look: Look, seg_idx: int, tokens: list[str],
     space = (measure.width(" ", base_fs) + 0.08 * base_fs
              + 2 * look.outline * sc + 0.5 * look.shadow * sc)
     max_row = width * look.row_width
+    # The key word is one text block (its own row, and a hyphenated token
+    # never wraps). Shrink it the same way the one-word layout does — into
+    # the 0.84 safe width — or a long brush keyword runs off both edges.
+    # Stagger shifts that block sideways, so the glyph box has to clear it.
+    safe_w = max(1.0, width * (0.84 - 2 * abs(look.stagger)))
+    for i, tok in enumerate(tokens):
+        for _ in range(6):
+            natural = measure.width(tok, sizes[i])
+            if natural <= safe_w or sizes[i] <= 18:
+                break
+            shrunk = int(sizes[i] * safe_w / max(natural, 1.0))
+            if shrunk >= sizes[i]:
+                shrunk = sizes[i] - 1
+            sizes[i] = max(18, shrunk)
 
     # Greedy rows; a key word always gets its own row when the line is long
     # enough to afford it — that's what makes the composition read as type

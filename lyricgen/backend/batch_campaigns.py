@@ -2887,24 +2887,28 @@ def enforce_render_capacity(db: Session, job: Job, *, correction: bool = False) 
         # campaign reached FINAL_REVIEW_LIMIT.
         Job.job_id != job.job_id,
     ).scalar() or 0
-    # The review backlog bounds new production. Existing-video corrections
-    # must remain possible even when that backlog is full: otherwise operators
-    # have to approve incorrect videos before they can repair delivered work.
+    # The review backlog and the simultaneous-render window bound new
+    # production. A spot correction of a video that already exists must stay
+    # possible when either is full: otherwise operators have to wait out a
+    # batch (or approve a bad cut) before they can repair delivered work.
     # Only server-side edit routes opt in, and only post-render states qualify.
-    # Human approval, campaign state and simultaneous-render gates still apply.
+    # Human approval and campaign state still apply.
     correcting_existing_video = correction and job.status in _POST_RENDER_REVIEW
     if final_review >= FINAL_REVIEW_LIMIT and not correcting_existing_video:
         raise HTTPException(
             status_code=429,
             detail={"code": "batch_final_review_full", "limit": FINAL_REVIEW_LIMIT},
         )
+    # In-flight repairs sit in "editing". They do not occupy a render-window
+    # slot, and approving another repair is not refused when the window of
+    # new generations is already full. First renders still count and still stop.
     active_render = db.query(func.count(Job.id)).filter(
         Job.tenant_id == campaign.tenant_id,
         Job.workload_class == "batch",
-        Job.status.in_(_ACTIVE_RENDER),
+        Job.status.in_(_ACTIVE_RENDER - {"editing"}),
         Job.job_id != job.job_id,
     ).scalar() or 0
-    if active_render >= RENDER_WINDOW:
+    if active_render >= RENDER_WINDOW and not correcting_existing_video:
         raise HTTPException(
             status_code=429,
             detail={"code": "batch_render_window_full", "limit": RENDER_WINDOW},
