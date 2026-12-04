@@ -528,7 +528,10 @@ def test_render_capacity_reuses_the_current_final_review_slot(db, monkeypatch, c
     # only legal while the campaign is active, and the window still stops it.
     campaign.status = "active"
     candidate.status = "lyrics_approved"
-    for active_status in ("queued", "processing", "background_generating", "rendering"):
+    # jobs.status is varchar(20); "background_generating" (22) cannot be
+    # stored. The window still counts it, but only the statuses that fit
+    # are written here.
+    for active_status in ("queued", "processing", "rendering"):
         other.status = active_status
         db.commit()
         with pytest.raises(HTTPException) as exc:
