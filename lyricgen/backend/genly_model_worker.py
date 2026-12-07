@@ -31,7 +31,8 @@ class WorkerError(RuntimeError):
 class StagingClient:
     def __init__(self, api_url: str, auth_file: Path):
         url = urlparse(api_url)
-        if not (url.scheme == "https" and url.hostname == "api-staging-9b82.up.railway.app"
+        # Staging API moved off Railway onto OVH. Only that origin is accepted.
+        if not (url.scheme == "https" and url.hostname == "api-staging.genly.pro"
                 and url.port in {None, 443} and not url.username and not url.password
                 and url.path in {"", "/"} and not url.query and not url.fragment):
             raise ValueError("known_staging_api_required")

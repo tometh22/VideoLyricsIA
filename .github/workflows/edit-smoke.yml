@@ -3,10 +3,13 @@
 # Por qué existe: el incidente UMG del 2026-07-09 (#853 deployó el ffmpeg-234
 # que rompía todos los edits de WAVs acentuados) estuvo 8 horas en prod hasta
 # que un cliente escribió por WhatsApp. Este workflow corre el camino exacto
-# tras cada push a staging (= deploy de Railway staging) y lo deja rojo si el
+# tras cada push a staging (el deploy de OVH) y lo deja rojo si el
 # pipeline de render/edit se rompió. En su primera corrida real atrapó un
-# worker stale en la flota de staging (TypeError frame_format). Contra PROD
-# solo por dispatch manual — crea un job real y gasta un Veo Fast
+# worker stale en la flota de staging (TypeError frame_format). Corre tras
+# cada push a staging que toca el backend desplegable. Tests y markdown
+# quedan afuera con patrones `!`: GitHub no acepta `paths` y `paths-ignore`
+# juntos, y el workflow ni arranca.
+# Contra PROD solo por dispatch manual — crea un job real y gasta un Veo Fast
 # (~USD 0.10-0.80 por corrida).
 #
 # Secrets requeridos:
@@ -20,6 +23,11 @@ on:
     branches: [staging]
     paths:
       - "lyricgen/backend/**"
+      - ".github/workflows/edit-smoke.yml"
+      # El orden importa: un `!` posterior excluye. Un push que solo toca
+      # tests o markdown no corre este smoke (crea un job real y gasta Veo).
+      - "!lyricgen/backend/tests/**"
+      - "!lyricgen/backend/**/*.md"
   workflow_dispatch:
     inputs:
       environment:
@@ -66,19 +74,39 @@ jobs:
             fi
             echo "EDIT_SMOKE_API_URL=$PRODUCTION_API_URL_SECRET" >> "$GITHUB_ENV"
           else
-            # The Railway origin was retired when staging moved to OVH.
+            # Staging is on OVH. An empty secret or any leftover Railway
+            # origin must not send this smoke at the retired host.
             case "$STAGING_API_URL_SECRET" in
-              ""|https://api-staging-9b82.up.railway.app|https://api-staging-9b82.up.railway.app/)
+              ""|*.up.railway.app*)
                 staging_api=https://api-staging.genly.pro ;;
               *) staging_api=$STAGING_API_URL_SECRET ;;
             esac
             echo "EDIT_SMOKE_API_URL=$staging_api" >> "$GITHUB_ENV"
           fi
 
-      - name: Wait for Railway deploy to settle
-        # El push que dispara este workflow también dispara el deploy de
-        # Railway; darle ventaja para que el smoke pruebe el código NUEVO.
-        run: sleep 180
+      - name: Wait until the staging fleet runs this commit
+        if: github.event_name == 'push'
+        run: |
+          # /health/deploy publica el SHA de la API antes de que los workers
+          # cambien. /health/ready exige flota y token de runtime alineados.
+          # Si no llegan en 10 min el job falla, en vez de smokear el código viejo.
+          url="${EDIT_SMOKE_API_URL%/}/health/ready"
+          gate="lyricgen/backend/scripts/preflight/staging_release_ready.py"
+          echo "esperando la flota de staging en $GITHUB_SHA"
+          for i in $(seq 1 60); do
+            tmp="$(mktemp)"
+            code="$(curl -sS --max-time 15 -o "$tmp" -w '%{http_code}' "$url" || true)"
+            if python3 "$gate" --expected "$GITHUB_SHA" --http-status "${code:-0}" < "$tmp"; then
+              echo "flota lista en el intento $i"
+              rm -f "$tmp"
+              exit 0
+            fi
+            rm -f "$tmp"
+            echo "intento $i: http ${code:-sin respuesta}"
+            sleep 10
+          done
+          echo "::error::staging no tuvo la flota en $GITHUB_SHA dentro de 10 min"
+          exit 1
 
       - name: Run edit smoke
         working-directory: lyricgen/backend

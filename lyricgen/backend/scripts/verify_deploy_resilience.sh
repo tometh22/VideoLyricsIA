@@ -140,8 +140,8 @@ fi
 # Check 4 — /health endpoint live and returning expected shape
 # ---------------------------------------------------------------------
 case "$_TARGET_ENV" in
-  production) _api_url="https://genly-ai.up.railway.app" ;;
-  staging)    _api_url="https://api-staging-9b82.up.railway.app" ;;
+  production) _api_url="https://api.genly.pro" ;;
+  staging)    _api_url="https://api-staging.genly.pro" ;;
   *)          _api_url="" ;;
 esac
 
