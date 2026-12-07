@@ -39,8 +39,10 @@ against Cloudflare. It does not document the current record set.
   (`lyricgen/backend/main.py`). That is evidence the app was written to
   sit behind Cloudflare. It is not a diagram of the current edge.
 - `/health/live` is the cheap liveness probe (no DB or Redis).
-  `/health/ready` is the readiness probe (503 when a required dependency
-  is down). See [MONITORING.md](MONITORING.md).
+  `/health/ready` is strict readiness: HTTP 503 when status is `down`,
+  which in staging and production includes an incoherent fleet, not only
+  a dead database or Redis. `/health/deploy` keeps that fleet mismatch
+  at `degraded` (HTTP 200). See [MONITORING.md](MONITORING.md).
 
 ### Nginx in the repo (not confirmed as the OVH edge)
 

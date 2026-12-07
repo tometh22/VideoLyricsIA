@@ -7,9 +7,17 @@ Defined in `lyricgen/backend/main.py`:
 | Endpoint | Use |
 | --- | --- |
 | `GET /health/live` | Liveness only. No database, Redis, or R2. Prefer this for a high-frequency external probe. |
-| `GET /health/ready` | Readiness. Same payload as `/health`. HTTP 503 when status is `down` (required dependency unreachable). HTTP 200 with `degraded` for non-critical issues (low disk, no live workers). |
-| `GET /health` | Legacy full snapshot. Kept so existing monitors keep working. Same 200/503 mapping as `/health/ready`. |
-| `GET /health/deploy` | Fleet check that does **not** require every worker to already be on the new release (rolling start). DB/Redis failures are still 503. |
+| `GET /health/ready` | Strict readiness. Same payload as `/health`. HTTP 503 when status is `down`. |
+| `GET /health` | Legacy full snapshot. Same 200/503 mapping as `/health/ready`. |
+| `GET /health/deploy` | Same snapshot with fleet enforcement off (`enforce_fleet_readiness=False` in `main.py`). A release mismatch stays `degraded` (HTTP 200). Database and Redis failures are still HTTP 503. |
+
+HTTP mapping for all four except `/health/live`: `ok`, `degraded`, and `starting` are 200. `down` is 503.
+
+`/health` and `/health/ready` call `health_snapshot()` with fleet enforcement **on**. In `staging` and `production`, `FLEET_READINESS_STRICT` defaults to on (`observability._fleet_readiness_config`). An incoherent fleet is then status `down`, reason `worker_fleet_incoherent`, not `degraded`. Incoherent means any of: backend code fingerprint (or git release, if a side has no fingerprint) does not match, RQ payload protocol differs, a required queue has no consumer, or a service has fewer live replicas than `EXPECTED_WORKER_REPLICAS` / `EXPECTED_SHORT_WORKER_REPLICAS` (and the batch/quality equivalents when those queues are enabled). A timing-config mismatch is also `down` on these two endpoints (`timing_config_mismatch` or `timing_config_unreported`), including when strict fleet mode is off.
+
+`/health/deploy` is the rollout-safe check. Use it while the API is already on the new release and workers are still on the old one. A 503 there is a dependency failure. A 503 on `/health/ready` during that window is the expected strict fleet result, not by itself a Postgres or Redis outage. Read `reasons` in the JSON body.
+
+`disk_low` and `workers_alive == 0` (`no_workers`) are `degraded` (HTTP 200) on every health endpoint. A short fleet against the expected replica counts is the strict 503 path above, not `no_workers`.
 
 The 2026-12-02 deploy note checked that the API was healthy and that
 `api.genly.pro` returned HTTP 200. It does not say which path was probed.
@@ -78,9 +86,15 @@ where. Do not treat `sentinel/railway_logs.py` as a view of the OVH host.
 From the deploy note and the health endpoints, not from an unconfirmed
 dashboard:
 
-1. `/health/ready` is 200 and not `down`.
-2. Workers are on the SHA that was just applied (the API fleet check
-   reports a mismatch as degraded when releases differ).
+1. After the old containers are gone, `/health/ready` is HTTP 200. While
+   API and workers still differ, `/health/ready` returns 503 with
+   `worker_fleet_incoherent` in staging and production (strict default).
+   That is not a dependency outage. `/health/deploy` stays HTTP 200 for
+   that mismatch and still returns 503 if the database or Redis is down.
+2. The coherent fleet matches on backend code fingerprint when both sides
+   publish one, not on git SHA alone. A frontend-only SHA change must not
+   be read as a broken fleet. See `worker_fleet_coherence` in
+   `lyricgen/backend/observability.py`.
 3. Queues are draining (`/admin/queue` as an admin). The 2026-12-02 gate
    required queue depth 0 **before** apply, not after.
 4. No new 5xx burst. The deploy note recorded zero new 5xx during that

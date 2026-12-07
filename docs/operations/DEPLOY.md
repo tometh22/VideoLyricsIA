@@ -98,7 +98,7 @@ a command you can copy from git.
 3. If the 2026-12-02 gate is still in force: no in-flight work, queues empty, backup fresh. **POR VERIFICAR** the commands.
 4. Keep the previous image until the new containers are healthy. The 2026-12-02 apply did this.
 5. Do not recreate Postgres or Redis as part of an application deploy. The 2026-12-02 apply did not.
-6. After apply, use `/health/ready` (strict) and the public API. See [MONITORING.md](MONITORING.md).
+6. After the old containers are gone, `/health/ready` must be HTTP 200, and the public API must answer. During the rollout, a 503 from `/health/ready` with reason `worker_fleet_incoherent` means the fleet is still mixed. `/health/deploy` is the check that does not treat that mix as down. Database and Redis failures are 503 on both. See [MONITORING.md](MONITORING.md).
 7. If the new release is bad, follow [ROLLBACK.md](ROLLBACK.md). Do not debug forward on production.
 
 There is no supported `docker compose down` sequence in this repository for
