@@ -1,3 +1,5 @@
+> **LEGACY — Railway era.** Production moved to a dedicated OVH host on 2026-12-01. Railway is a cold backup only. Current runbooks: [docs/operations](operations/README.md). This file is kept for history and is not the operating procedure for the OVH host.
+
 # Scaling Plan
 
 > What breaks first as concurrent-user load grows, in what order to fix
