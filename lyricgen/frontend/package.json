@@ -21,11 +21,11 @@
   "dependencies": {
     "@sentry/react": "^10.55.0",
     "@vercel/edge": "^1.3.3",
-    "jassub": "2.5.38",
+    "jassub": "file:vendor/jassub",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-joyride": "^3.1.0",
-    "react-router-dom": "^7.18.2",
+    "react-router-dom": "^7.18.7",
     "recharts": "^3.8.1"
   },
   "devDependencies": {

@@ -1,0 +1,8 @@
+{
+  "name": "rvfc-stub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Original fallback for HTMLVideoElement.requestVideoFrameCallback. Used in place of the GPL-3.0 package rvfc-polyfill.",
+  "main": "index.js",
+  "license": "MIT"
+}
