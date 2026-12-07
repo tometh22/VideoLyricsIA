@@ -3,10 +3,12 @@
 # Por qué existe: el incidente UMG del 2026-07-09 (#853 deployó el ffmpeg-234
 # que rompía todos los edits de WAVs acentuados) estuvo 8 horas en prod hasta
 # que un cliente escribió por WhatsApp. Este workflow corre el camino exacto
-# tras cada push a staging (= deploy de Railway staging) y lo deja rojo si el
+# tras cada push a staging (el deploy de OVH) y lo deja rojo si el
 # pipeline de render/edit se rompió. En su primera corrida real atrapó un
 # worker stale en la flota de staging (TypeError frame_format). Corre tras
-# cada push a staging que toca el backend desplegable (no tests ni docs).
+# cada push a staging que toca el backend desplegable. Tests y markdown
+# quedan afuera con patrones `!`: GitHub no acepta `paths` y `paths-ignore`
+# juntos, y el workflow ni arranca.
 # Contra PROD solo por dispatch manual — crea un job real y gasta un Veo Fast
 # (~USD 0.10-0.80 por corrida).
 #
@@ -22,11 +24,10 @@ on:
     paths:
       - "lyricgen/backend/**"
       - ".github/workflows/edit-smoke.yml"
-    paths-ignore:
-      # Un push que solo cambia tests o markdown no altera el binario
-      # desplegado. El smoke crea un job real y gasta Veo.
-      - "lyricgen/backend/tests/**"
-      - "lyricgen/backend/**/*.md"
+      # El orden importa: un `!` posterior excluye. Un push que solo toca
+      # tests o markdown no corre este smoke (crea un job real y gasta Veo).
+      - "!lyricgen/backend/tests/**"
+      - "!lyricgen/backend/**/*.md"
   workflow_dispatch:
     inputs:
       environment:
