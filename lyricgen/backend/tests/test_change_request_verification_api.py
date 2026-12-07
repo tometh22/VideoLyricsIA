@@ -40,11 +40,19 @@ def half_fixed(db, job, request):
     db.commit()
 
 
+def publish_that_cut(db, request):
+    """El cierre mira la letra aprobada a la hora de publicar, no un editor posterior."""
+    delivery = db.get(Delivery, request.delivery_id)
+    delivery.content_updated_at = datetime.now(timezone.utc)
+    db.commit()
+
+
 def test_manual_close_lists_each_point_and_needs_a_reason_for_the_failing_one(client, admin_token, manual_request, db):
     job, _, cr = manual_request
     cr.comment = COMMENT
     db.commit()
     half_fixed(db, job, cr)
+    publish_that_cut(db, cr)
     url = f"/admin/change-requests/{cr.id}/resolve"
     shown = client.get(f"/admin/change-requests/{cr.id}/verification", headers=auth(admin_token)).json()
     assert [p["status"] for p in shown["verification"]["points"]] == ["ok", "fail"]
@@ -74,9 +82,18 @@ def test_manual_close_is_unchanged_when_every_point_is_in_the_lyrics(client, adm
     cr.comment = "0:01 Vení sumate a la ronda de los martes"
     db.commit()
     half_fixed(db, job, cr)
+    publish_that_cut(db, cr)
     response = client.post(f"/admin/change-requests/{cr.id}/resolve", headers=auth(admin_token),
                            json={"resolution_note": "Corregido"})
     assert response.status_code == 200, response.text
+
+
+def test_manual_close_rejects_a_dot(client, admin_token, manual_request):
+    _, _, cr = manual_request
+    response = client.post(f"/admin/change-requests/{cr.id}/resolve", headers=auth(admin_token),
+                           json={"resolution_note": "."})
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "resolution_reason_insubstantial"
 
 
 def test_the_kill_switch_restores_the_previous_close(client, admin_token, manual_request, db, monkeypatch):
@@ -95,6 +112,7 @@ def test_confirming_a_publication_checks_each_point(client, admin_token, manual_
     cr.comment = COMMENT
     db.commit()
     half_fixed(db, job, cr)
+    publish_that_cut(db, cr)
     body = {"reviewed_render_fingerprint": render_fingerprint(job), "reviewed_editor_revision": document.revision,
             "confirmed_items": 2}
     url = f"/admin/change-requests/{cr.id}/confirm-publication"

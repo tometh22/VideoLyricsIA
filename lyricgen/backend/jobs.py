@@ -1054,6 +1054,17 @@ def update_job(job_id: str, **kwargs) -> None:
             job.completed_at = datetime.now(timezone.utc)
 
         db.commit()
+        if kwargs.get("status") in ("done", "pending_review"):
+            # The portal compares this identity to the published fingerprint.
+            # A finished render with empty stale flags is still unpublished
+            # until someone publishes it.
+            try:
+                import delivery_freshness
+                delivery_freshness.note_latest_render(job_id)
+            except Exception:
+                _logger.warning(
+                    "[DELIVERY] render identity not recorded for job=%s", job_id, exc_info=True,
+                )
     except Exception:
         # Without an explicit rollback the session is returned to the pool
         # holding an open transaction; pool_pre_ping only catches
