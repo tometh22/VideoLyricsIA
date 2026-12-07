@@ -22578,13 +22578,11 @@ async def portal_approve_delivery(
             detail="La versión cambió desde que abriste el portal. Actualizá la página y revisá el video antes de aprobar.",
         )
     publication_job = delivery_freshness.load_jobs_by_id([delivery.job_id], db).get(delivery.job_id)
-    if (is_hidden_from_client(delivery)
-            or (
-                delivery.published_file_keys is None
-                and delivery.stale_since is not None
-                and (delivery.stale_reason or "") in delivery_freshness.STALE_IN_FLIGHT
-            )
-            or delivery_freshness.client_correction_unpublished(publication_job, delivery)):
+    if is_hidden_from_client(delivery) or (
+        delivery.published_file_keys is None
+        and delivery.stale_since is not None
+        and (delivery.stale_reason or "") in delivery_freshness.STALE_IN_FLIGHT
+    ) or delivery_freshness.client_correction_unpublished(publication_job, delivery):
         raise HTTPException(
             status_code=409,
             detail="Esta versión se está actualizando o la corrección todavía no está publicada. Esperá a que vuelva a publicarse.",
@@ -23398,6 +23396,7 @@ async def admin_list_change_requests(
     items = []
     for cr in crs:
         d = deliveries_by_id.get(cr.delivery_id)
+        resolver_name = resolver_names.get(cr.resolved_by_user_id) if cr.resolved_by_user_id else None
         closure = closure_audits.get(cr.id)
         closure_detail = closure.detail if closure is not None and isinstance(closure.detail, dict) else {}
         actor = actors_by_id.get(closure.user_id) if closure is not None and closure.user_id else None
@@ -23437,15 +23436,9 @@ async def admin_list_change_requests(
             "updated_at": cr.updated_at.isoformat() if cr.updated_at else None,
             "resolved_at": cr.resolved_at.isoformat() if cr.resolved_at else None,
             "resolution_note": cr.resolution_note,
-            "resolved_by": actor_email or actor_username or (
-                resolver_names.get(cr.resolved_by_user_id)
-                if cr.resolved_by_user_id else None
-            ),
+            "resolved_by": actor_email or actor_username or resolver_name,
             "resolved_by_actor_id": actor.id if actor is not None else closure_detail.get("actor_user_id"),
-            "resolved_by_portal_user": (
-                resolver_names.get(cr.resolved_by_user_id)
-                if cr.resolved_by_user_id else None
-            ),
+            "resolved_by_portal_user": resolver_name,
             "closed_over_unpublished_render": bool(
                 cr.resolved_at and cr.resolution_source == "publication" and d
                 and delivery_freshness.client_correction_unpublished(job, d)
