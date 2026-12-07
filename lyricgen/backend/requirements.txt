@@ -1,3 +1,8 @@
+# Versiones fijadas, con hashes: requirements.lock
+# Regenerar desde cero (uv reutiliza el archivo de salida si ya existe):
+#   rm -f requirements.lock
+#   uv pip compile requirements.txt -o requirements.lock --universal --python-version 3.11 --generate-hashes --emit-index-url --index-strategy unsafe-best-match
+# La instalación de la app sigue siendo `pip install -r requirements.txt`.
 fastapi==0.141.1
 starlette==1.6.0
 uvicorn[standard]==0.34.0

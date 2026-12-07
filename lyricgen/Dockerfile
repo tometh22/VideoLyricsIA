@@ -6,6 +6,9 @@
 FROM node:20-alpine AS frontend-build
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json* ./
+# jassub y rvfc-stub son dependencias file:. npm ci las resuelve desde
+# frontend/vendor antes de que exista el resto del árbol.
+COPY frontend/vendor/ ./vendor/
 RUN npm ci --silent
 COPY frontend/ ./
 RUN npm run build
