@@ -27,7 +27,7 @@ daily_smoke) and exits non-zero so the GitHub Action also goes red (which
 emails the repo owner as a backup channel even if Resend isn't configured).
 
 Env vars:
-  PRODUCTION_API_URL   base URL (default https://genly-ai.up.railway.app)
+  PRODUCTION_API_URL   base URL (default https://api.genly.pro)
   RESEND_API_KEY       outbound email (optional — falls back to red CI run)
   RESEND_FROM          verified sender (default noreply@genly.pro)
   ALERT_EMAIL          recipient
@@ -133,7 +133,7 @@ def _heartbeat_status_page(url: str) -> None:
 
 
 def main() -> int:
-    url = (os.environ.get("PRODUCTION_API_URL") or "https://genly-ai.up.railway.app").rstrip("/")
+    url = (os.environ.get("PRODUCTION_API_URL") or "https://api.genly.pro").rstrip("/")
     ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
     last_detail = ""
