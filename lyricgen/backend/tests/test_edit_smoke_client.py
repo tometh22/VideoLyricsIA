@@ -336,6 +336,80 @@ def test_edit_smoke_does_not_hide_unknown_generate_conflict(monkeypatch):
     assert edit_smoke.main() == 1
 
 
+def test_edit_smoke_retries_non_json_status_until_quality_gate(monkeypatch):
+    segments = [{"start": 0.0, "end": 1.0, "text": "smoke"}]
+    status_calls = {"n": 0}
+    transcribe_calls = {"n": 0}
+
+    def post(url, **kwargs):
+        if url.endswith("/auth/login"):
+            return _Response({"token": "test-token"})
+        if url.endswith("/upload-url"):
+            return _Response({
+                "job_id": "qualitysmoke4",
+                "upload_url": "https://r2.example/upload",
+                "use_multipart": False,
+            })
+        if url.endswith("/transcribe-uploaded"):
+            transcribe_calls["n"] += 1
+            return _Response(
+                {
+                    "status": "transcribing",
+                    "status_url": "/transcription-status/qualitysmoke4",
+                    "outbox_event_id": "transcribe-event-1",
+                    "deduplicated": transcribe_calls["n"] > 1,
+                },
+                status_code=202,
+                headers={"Location": "/transcription-status/qualitysmoke4"},
+            )
+        if url.endswith("/jobs/qualitysmoke4/save-segments"):
+            return _Response({"count": 1, "revision": 1})
+        if url.endswith("/generate"):
+            return _Response({"status": "queued"})
+        raise AssertionError(f"unexpected POST {url}")
+
+    def get(url, **kwargs):
+        if url.endswith("/transcription-status/qualitysmoke4"):
+            return _Response({"status": "transcribed", "segments": segments})
+        if url.endswith("/status/qualitysmoke4"):
+            status_calls["n"] += 1
+            if status_calls["n"] == 1:
+                return _Response(text="<html>502</html>")
+            return _Response({
+                "status": "transcribed_pending",
+                "current_step": "quality_review",
+                "progress": 20,
+                "error": "transcription_quality_review_required",
+            })
+        raise AssertionError(f"unexpected GET {url}")
+
+    class _EmptyJson(_Response):
+        def json(self):
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    real_get = get
+
+    def get_with_empty_body(url, **kwargs):
+        response = real_get(url, **kwargs)
+        if url.endswith("/status/qualitysmoke4") and status_calls["n"] == 1:
+            return _EmptyJson(text=response.text)
+        return response
+
+    _install_common_smoke_mocks(monkeypatch, post, get_with_empty_body)
+    monkeypatch.setattr(edit_smoke.time, "sleep", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        edit_smoke.sys,
+        "argv",
+        [
+            "edit_smoke", "--api-url", "https://api.example",
+            "--allow-quality-gate-block",
+        ],
+    )
+
+    assert edit_smoke.main() == 0
+    assert status_calls["n"] == 2
+
+
 def test_edit_smoke_only_accepts_known_quality_status_errors():
     assert edit_smoke._status_quality_gate_code({
         "error": (

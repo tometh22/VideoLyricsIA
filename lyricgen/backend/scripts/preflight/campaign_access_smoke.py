@@ -10,7 +10,7 @@ import time
 
 import requests
 
-API = "https://api-staging-9b82.up.railway.app"
+API = "https://api-staging.genly.pro"
 ORIGIN = "https://staging.genly.pro"
 
 

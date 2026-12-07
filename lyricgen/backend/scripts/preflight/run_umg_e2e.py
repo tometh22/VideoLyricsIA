@@ -41,7 +41,7 @@ FRAME_SIZE_DIMS = {
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--api-url", default=os.environ.get("PRODUCTION_API_URL")
-                   or "https://genly-ai.up.railway.app")
+                   or "https://api.genly.pro")
     p.add_argument("--mp3", required=True, help="Path to a real MP3 to submit")
     p.add_argument("--frame-size", default="HD",
                    choices=list(FRAME_SIZE_DIMS.keys()))

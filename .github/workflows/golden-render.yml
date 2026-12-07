@@ -48,12 +48,20 @@ jobs:
       - name: Esperar el deploy de staging (solo en push)
         if: github.event_name == 'push'
         run: |
-          # El push que disparó este run también disparó el deploy de
-          # staging en Railway (~3-5 min). Sin esta espera, los renders
-          # correrían sobre el Worker VIEJO y auditaríamos el código
-          # anterior al cambio.
-          echo "esperando 7 min a que staging termine de deployar..."
-          sleep 420
+          # Sin esta espera los renders correrían sobre el worker viejo.
+          # Tope 4 min, pero sale en cuanto /health/deploy publica este SHA.
+          url="https://api-staging.genly.pro/health/deploy"
+          echo "esperando a que staging publique $GITHUB_SHA"
+          for i in $(seq 1 24); do
+            rel="$(curl -fsS --max-time 15 "$url" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("release",""))' || true)"
+            if [ "$rel" = "$GITHUB_SHA" ]; then
+              echo "release publicado en el intento $i"
+              exit 0
+            fi
+            echo "intento $i: release=${rel:-sin respuesta}"
+            sleep 10
+          done
+          echo "staging no publicó este SHA en 4 min; el render sigue"
 
       - name: Dependencias (ffmpeg + pillow)
         run: |
@@ -66,7 +74,7 @@ jobs:
           EXTRA=""
           if [ "${{ github.event.inputs.bless }}" = "true" ]; then EXTRA="--bless"; fi
           python3 scripts/golden_render.py \
-            --base-url https://api-staging-9b82.up.railway.app $EXTRA
+            --base-url https://api-staging.genly.pro $EXTRA
 
       - name: Subir diffs si hay regresión
         if: failure()

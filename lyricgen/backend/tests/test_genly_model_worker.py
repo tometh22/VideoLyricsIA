@@ -79,18 +79,19 @@ class WorkerTests(unittest.TestCase):
         self.claim = {"job_id": "job-1", "run_id": "run-1", "lease_token": "test-lease", "source": source_binding(self.song)}
 
     def test_private_auth_and_known_origin(self):
-        for url in ("http://api-staging-9b82.up.railway.app", "https://attacker.invalid",
-                    "https://api-staging-9b82.up.railway.app.attacker.invalid"):
+        for url in ("http://api-staging.genly.pro", "https://attacker.invalid",
+                    "https://api-staging.genly.pro.attacker.invalid",
+                    "https://api-staging-9b82.up.railway.app"):
             with self.assertRaisesRegex(ValueError, "known_staging_api_required"):
                 StagingClient(url, self.auth)
         self.auth.chmod(0o644)
         with self.assertRaisesRegex(ValueError, "auth_file_must_be_private"):
-            StagingClient("https://api-staging-9b82.up.railway.app", self.auth)
+            StagingClient("https://api-staging.genly.pro", self.auth)
 
     def test_rejects_credentials_ports_paths_and_queries_in_api_origin(self):
-        origin = "https://api-staging-9b82.up.railway.app"
+        origin = "https://api-staging.genly.pro"
         for url in (origin + "/other", origin + "?redirect=elsewhere", origin + "#fragment",
-                    origin + ":8443", "https://name:password@api-staging-9b82.up.railway.app"):
+                    origin + ":8443", "https://name:password@api-staging.genly.pro"):
             with self.subTest(url=url), self.assertRaisesRegex(ValueError, "known_staging_api_required"):
                 StagingClient(url, self.auth)
 
@@ -99,7 +100,7 @@ class WorkerTests(unittest.TestCase):
             session = factory.return_value
             response = session.request.return_value
             response.status_code = 302
-            client = StagingClient("https://api-staging-9b82.up.railway.app", self.auth)
+            client = StagingClient("https://api-staging.genly.pro", self.auth)
             with self.assertRaisesRegex(WorkerError, "api_status_302"):
                 client.request("GET", "/editor/job")
             self.assertFalse(session.request.call_args.kwargs["allow_redirects"])
@@ -116,7 +117,7 @@ class WorkerTests(unittest.TestCase):
             session.headers = {}
             session.request.return_value.status_code = 200
             session.request.return_value.json.return_value = {"token": refreshed}
-            client = StagingClient("https://api-staging-9b82.up.railway.app", self.auth)
+            client = StagingClient("https://api-staging.genly.pro", self.auth)
             client.refresh_at = 0
             client.refresh_if_due()
             self.assertEqual(session.headers["Authorization"], "Bearer " + refreshed)
@@ -125,7 +126,7 @@ class WorkerTests(unittest.TestCase):
             self.assertNotEqual(self.auth.stat().st_ino, old_inode)
             self.assertEqual(list(self.root.glob(".genly-auth-*")), [])
             call = session.request.call_args
-            self.assertEqual(call.args, ("POST", "https://api-staging-9b82.up.railway.app/auth/refresh"))
+            self.assertEqual(call.args, ("POST", "https://api-staging.genly.pro/auth/refresh"))
             self.assertFalse(call.kwargs["allow_redirects"])
             client.refresh_if_due()
             self.assertEqual(session.request.call_count, 1)
@@ -136,7 +137,7 @@ class WorkerTests(unittest.TestCase):
             session = factory.return_value
             session.headers = {}
             session.request.return_value.status_code = 401
-            client = StagingClient("https://api-staging-9b82.up.railway.app", self.auth)
+            client = StagingClient("https://api-staging.genly.pro", self.auth)
             client.refresh_at = 0
             with self.assertRaisesRegex(WorkerError, "api_status_401"):
                 client.refresh_if_due()

@@ -5,8 +5,9 @@
 # que un cliente escribió por WhatsApp. Este workflow corre el camino exacto
 # tras cada push a staging (= deploy de Railway staging) y lo deja rojo si el
 # pipeline de render/edit se rompió. En su primera corrida real atrapó un
-# worker stale en la flota de staging (TypeError frame_format). Contra PROD
-# solo por dispatch manual — crea un job real y gasta un Veo Fast
+# worker stale en la flota de staging (TypeError frame_format). Corre tras
+# cada push a staging que toca el backend desplegable (no tests ni docs).
+# Contra PROD solo por dispatch manual — crea un job real y gasta un Veo Fast
 # (~USD 0.10-0.80 por corrida).
 #
 # Secrets requeridos:
@@ -20,6 +21,12 @@ on:
     branches: [staging]
     paths:
       - "lyricgen/backend/**"
+      - ".github/workflows/edit-smoke.yml"
+    paths-ignore:
+      # Un push que solo cambia tests o markdown no altera el binario
+      # desplegado. El smoke crea un job real y gasta Veo.
+      - "lyricgen/backend/tests/**"
+      - "lyricgen/backend/**/*.md"
   workflow_dispatch:
     inputs:
       environment:
@@ -66,19 +73,34 @@ jobs:
             fi
             echo "EDIT_SMOKE_API_URL=$PRODUCTION_API_URL_SECRET" >> "$GITHUB_ENV"
           else
-            # The Railway origin was retired when staging moved to OVH.
+            # Staging is on OVH. An empty secret or any leftover Railway
+            # origin must not send this smoke at the retired host.
             case "$STAGING_API_URL_SECRET" in
-              ""|https://api-staging-9b82.up.railway.app|https://api-staging-9b82.up.railway.app/)
+              ""|*.up.railway.app*)
                 staging_api=https://api-staging.genly.pro ;;
               *) staging_api=$STAGING_API_URL_SECRET ;;
             esac
             echo "EDIT_SMOKE_API_URL=$staging_api" >> "$GITHUB_ENV"
           fi
 
-      - name: Wait for Railway deploy to settle
-        # El push que dispara este workflow también dispara el deploy de
-        # Railway; darle ventaja para que el smoke pruebe el código NUEVO.
-        run: sleep 180
+      - name: Wait until staging publishes this commit
+        if: github.event_name == 'push'
+        run: |
+          # Sale en cuanto /health/deploy publica este SHA (el deploy de OVH
+          # suele tardar menos que el tope). Si no llega, el smoke igual corre
+          # y el fallo queda en el resultado real, no en esta espera.
+          url="${EDIT_SMOKE_API_URL%/}/health/deploy"
+          echo "esperando a que staging publique $GITHUB_SHA"
+          for i in $(seq 1 18); do
+            rel="$(curl -fsS --max-time 15 "$url" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("release",""))' || true)"
+            if [ "$rel" = "$GITHUB_SHA" ]; then
+              echo "release publicado en el intento $i"
+              exit 0
+            fi
+            echo "intento $i: release=${rel:-sin respuesta}"
+            sleep 10
+          done
+          echo "staging no publicó este SHA en 3 min; el smoke sigue"
 
       - name: Run edit smoke
         working-directory: lyricgen/backend

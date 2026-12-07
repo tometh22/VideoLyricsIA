@@ -1,9 +1,12 @@
 name: Reporte operativo diario UMG
 
 on:
-  schedule:
-    # 03:00 UTC = 00:00 ART: reporta el día que acaba de cerrar.
-    - cron: '0 3 * * *'
+  # Cron apagado el 2026-12-07. El reporte SÍ lee las bases (el run del
+  # 2026-11-30 armó el JSON), pero el envío muere con HTTP 401 de Resend
+  # y el workflow ya estaba disabled_manually en GitHub: 30/30 corridas
+  # rojas. No se puede arreglar sin rotar RESEND_API_KEY, y un cron rojo
+  # gasta minutos sin entregar el mail. Se vuelve a programar cuando el
+  # secreto de Resend acepte el envío. Sigue disponible por dispatch.
   workflow_dispatch:
 
 permissions:
