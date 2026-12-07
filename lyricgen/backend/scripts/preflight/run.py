@@ -54,7 +54,7 @@ def build_checks(args) -> list[Check]:
         "pix_fmt": "yuv422p10le" if args.umg_profile == 3 else "yuv444p10le",
     }
     api_url = (args.api_url or os.environ.get("PRODUCTION_API_URL")
-               or "https://genly-ai.up.railway.app")
+               or "https://api.genly.pro")
     return [
         ProductionHealthCheck(api_url),
         VolumeCapsCheck(),

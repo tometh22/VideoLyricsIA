@@ -1,7 +1,15 @@
 name: DB backup to R2
 
 # Off-Railway Postgres backup every 6h, stored in Cloudflare R2. Layered
-# ON TOP OF Railway's native daily/weekly/monthly volume backups:
+# ON TOP OF the provider's native backups.
+#
+# Pausado en GitHub (estado disabled_manually) desde el corte a OVH del
+# 2026-12-01. El cron queda escrito para conservar la cadencia, pero no
+# corre mientras el workflow siga deshabilitado. No reactivar hasta
+# confirmar que DATABASE_URL apunta a la base de OVH y que un restore
+# de prueba funcionó. El script sigue siendo ejecutable por dispatch
+# una vez reactivado.
+#
 #   - lower RPO (~6h vs 24h)
 #   - lives outside Railway (survives a Railway-wide outage)
 #   - portable logical dump (restorable to any Postgres, incl. future GCP)

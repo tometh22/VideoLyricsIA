@@ -1,4 +1,6 @@
 # Railway Config-as-Code para el cron de costos.
+# Cold backup only: live production moved to OVH on 2026-12-01. Keep this
+# file deployable so Railway can be stood back up; it is not the live path.
 # Contrato con el dashboard: Root Directory=/lyricgen,
 # Config File=/railway/cost-collector.toml.
 #

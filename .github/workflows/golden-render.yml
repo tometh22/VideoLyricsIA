@@ -45,15 +45,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Esperar el deploy de staging (solo en push)
+      - name: Esperar la flota de staging (solo en push)
         if: github.event_name == 'push'
         run: |
-          # El push que disparó este run también disparó el deploy de
-          # staging en Railway (~3-5 min). Sin esta espera, los renders
-          # correrían sobre el Worker VIEJO y auditaríamos el código
-          # anterior al cambio.
-          echo "esperando 7 min a que staging termine de deployar..."
-          sleep 420
+          # /health/deploy vuelve 200 con el SHA de la API mientras los
+          # workers siguen en el release anterior. /health/ready exige el
+          # SHA, fleet_release_match y el token de runtime de la flota.
+          # Si en 10 min no llega, el job falla: seguir auditaría el renderer viejo.
+          url="https://api-staging.genly.pro/health/ready"
+          gate="lyricgen/backend/scripts/preflight/staging_release_ready.py"
+          echo "esperando la flota de staging en $GITHUB_SHA"
+          for i in $(seq 1 60); do
+            tmp="$(mktemp)"
+            code="$(curl -sS --max-time 15 -o "$tmp" -w '%{http_code}' "$url" || true)"
+            if python3 "$gate" --expected "$GITHUB_SHA" --http-status "${code:-0}" < "$tmp"; then
+              echo "flota lista en el intento $i"
+              rm -f "$tmp"
+              exit 0
+            fi
+            rm -f "$tmp"
+            echo "intento $i: http ${code:-sin respuesta}"
+            sleep 10
+          done
+          echo "::error::staging no tuvo la flota en $GITHUB_SHA dentro de 10 min"
+          exit 1
 
       - name: Dependencias (ffmpeg + pillow)
         run: |
@@ -66,7 +81,7 @@ jobs:
           EXTRA=""
           if [ "${{ github.event.inputs.bless }}" = "true" ]; then EXTRA="--bless"; fi
           python3 scripts/golden_render.py \
-            --base-url https://api-staging-9b82.up.railway.app $EXTRA
+            --base-url https://api-staging.genly.pro $EXTRA
 
       - name: Subir diffs si hay regresión
         if: failure()

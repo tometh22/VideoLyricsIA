@@ -14,7 +14,7 @@ Usage from `lyricgen/backend/`:
       --mp3 "/path/to/AIRBAG - Blues del Infierno - River Plate.mp3" \
       --segments-json /tmp/transcribe_compare/AIRBAG_-_Blues_del_Infierno_-_River_Plate/whisper-1.json \
       --artist "Airbag" \
-      --api-url https://genly-ai.up.railway.app
+      --api-url https://api.genly.pro
 
 Then watch the job in admin -> Jobs filtered by your tenant; once
 done, open /videos/<id> to see the result.
@@ -115,7 +115,7 @@ def main() -> int:
     p.add_argument("--delivery-profile", default="youtube",
                    choices=["youtube", "umg", "both"])
     p.add_argument("--api-url",
-                   default=os.environ.get("API_URL", "https://genly-ai.up.railway.app"))
+                   default=os.environ.get("API_URL", "https://api.genly.pro"))
     args = p.parse_args()
 
     if not Path(args.mp3).exists():
@@ -156,7 +156,7 @@ def main() -> int:
         delivery_profile=args.delivery_profile,
     )
     print(f"      job_id = {job_id}")
-    print(f"      watch:  {args.api_url.replace('https://genly-ai.up.railway.app', 'https://genly.pro')}/videos/{job_id}")
+    print(f"      watch:  {args.api_url.replace('https://api.genly.pro', 'https://genly.pro')}/videos/{job_id}")
     print()
 
     print("[3/3] polling status…")

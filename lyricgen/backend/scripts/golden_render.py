@@ -15,7 +15,7 @@ sintético fijo. Lo único variable es ruido de encoder → comparación
 perceptual con tolerancia.
 
 Uso:
-    python3 scripts/golden_render.py --base-url https://api-staging-....up.railway.app
+    python3 scripts/golden_render.py --base-url https://api-staging.genly.pro
     python3 scripts/golden_render.py --base-url ... --bless   # regenerar goldens
 
 Goldens en tests/golden_frames/{combo}_{artefacto}.png. El modo normal
@@ -250,11 +250,9 @@ def main():
             "background_mode": "as_is",
             **{k: str(v) for k, v in combo["params"].items()},
         }
-        # curl para el multipart: el edge de Railway resetea los POST
-        # multipart de urllib (broken pipe); curl negocia Expect/100 bien
-        # y existe tanto local como en los runners de GitHub.
-        # --http1.1: el edge de Railway corta streams multipart por h2
-        # (curl exit 92, "stream not closed cleanly").
+        # curl para el multipart: algunos edges (el de Railway, ya retirado,
+        # entre ellos) resetean los POST multipart de urllib. curl negocia
+        # Expect/100 y --http1.1 evita el corte de streams h2 (curl exit 92).
         cmd = ["curl", "-sS", "--http1.1", "-m", "180", "-X", "POST",
                f"{base}/generate",  # la RUTA es /generate (generate_with_segments es el nombre de la función)
                "-H", f"Authorization: Bearer {token}",
