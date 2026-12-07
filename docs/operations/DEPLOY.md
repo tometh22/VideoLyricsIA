@@ -1,8 +1,18 @@
 # Deploy on OVH
 
 Production API and workers run on a dedicated OVH host as of 2026-12-01.
-Pushing to `main` or `staging` does not deploy that host. Railway
-auto-deploy described in older runbooks is legacy. See [RAILWAY.md](RAILWAY.md).
+Railway auto-deploy described in older runbooks is legacy. See [RAILWAY.md](RAILWAY.md).
+
+A push to `staging` is not, by itself, a script in this repository that
+recreates containers. The 2026-12-02 production note used a manual
+`APPLY=1` on the host. As of 2026-12-07, `.github/workflows/edit-smoke.yml`
+and `.github/workflows/golden-render.yml` wait up to 10 minutes for
+`https://api-staging.genly.pro/health/ready` to advertise the pushed
+commit. That wait only passes if something deploys the SHA.
+
+**POR VERIFICAR:** what deploys the staging stack after a push (a hook, a
+timer, or a person), and whether production is still the manual apply from
+the 2026-12-02 note.
 
 ## Prerequisite: the host must be able to fetch the repo
 

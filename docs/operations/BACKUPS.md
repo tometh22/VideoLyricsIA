@@ -22,11 +22,10 @@ File: `.github/workflows/db-backup.yml`.
 - Destination: Cloudflare R2, using secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT_URL`, `R2_BUCKET`.
 - Format: `pg_dump -Fc` (custom format). The script refuses to upload a dump with zero `TABLE DATA` entries.
 - Object prefix: `BACKUP_PREFIX` (default `db-backups`). Retention: `BACKUP_KEEP` (default 28, which is 7 days at a 6-hour cadence).
-- The workflow comment describes this as an extra layer **on top of Railway's native backups**, using a Postgres 18 client because Railway was on Postgres 18.
+- The workflow comment describes this as an extra layer on top of the provider's native backups. The job still installs a Postgres 18 client (that pin was for Railway).
+- The same file says the workflow was **paused in GitHub** (`disabled_manually`) at the 2026-12-01 cutover. The cron stays in the file so the cadence is recorded, and it does not run while GitHub has the workflow disabled. The comment says not to turn it back on until `DATABASE_URL` is confirmed to point at the OVH database and a restore test has worked. `workflow_dispatch` works only after that re-enable.
 
-A read-only audit on 2026-12-07 reported this workflow as **manually disabled** in GitHub Actions. The workflow file in git is still enabled; disabling is a GitHub setting, not a line in the file.
-
-**POR VERIFICAR:** whether the workflow is still disabled, whether its `DATABASE_URL` secret points at OVH or at a retired Railway database, and the Postgres major version on OVH (the workflow installs client 18 for Railway).
+**POR VERIFICAR:** that the GitHub setting still matches that comment, whether `DATABASE_URL` points at OVH or at a retired Railway database, and the Postgres major version on OVH.
 
 Restore steps, as written in `lyricgen/backend/scripts/preflight/db_backup.py` (variable names only):
 

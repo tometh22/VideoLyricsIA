@@ -57,18 +57,28 @@ runners. It calls `python -m scripts.preflight.uptime_ping` with:
 | `RESEND_FROM` | From address |
 | `ALERT_EMAIL` | Recipient |
 
-The workflow comment says three consecutive `/health` failures send mail
-and fail the run. A 2026-12-07 audit reported this workflow green, and
-reported other scheduled workflows (`Daily smoke check`, `golden-render`,
-`Edit smoke`, `Campaign access smoke`) failing, with a hypothesis that
-they still call retired `*.up.railway.app` URLs. That cause was not
-confirmed from logs in the audit.
+`uptime_ping.py` probes `PRODUCTION_API_URL` plus `/health/deploy`, not
+strict `/health`. The default base URL in that script is
+`https://api.genly.pro`. Three consecutive failures send mail and fail
+the run. An empty secret uses the default. A secret that still holds a
+Railway URL would override it.
 
-**POR VERIFICAR:**
+**POR VERIFICAR:** the value of the `PRODUCTION_API_URL` secret (name
+only). The code default is the public API host.
 
-- `PRODUCTION_API_URL` is the OVH public API, not a Railway URL.
-- Which of the smoke workflows are still supposed to run, and against which host.
-- The `DB backup to R2` workflow (see [BACKUPS.md](BACKUPS.md)) was reported manually disabled. It is not an alert by itself; a disabled backup is a gap.
+## Smoke workflows (as of the 2026-12-07 staging CI change)
+
+These files name the host. They do not prove the host is healthy.
+
+| Workflow | When it runs | Host in the file |
+| --- | --- | --- |
+| `edit-smoke.yml` | Push to `staging` that touches deployable backend, or manual dispatch | Staging defaults to `https://api-staging.genly.pro` when `STAGING_API_URL` is empty or still a `*.up.railway.app` URL. Production dispatch uses `PRODUCTION_API_URL`. On push it waits for `/health/ready` to show that commit. |
+| `golden-render.yml` | Nightly cron, push to `staging` that touches the render pipeline, or manual dispatch | On push, waits on `https://api-staging.genly.pro/health/ready`. |
+| `campaign-access-smoke.yml` | Push to `staging` that touches campaign-access paths | `https://api-staging.genly.pro` in `campaign_access_smoke.py`. |
+| `daily-smoke.yml` | Daily cron and manual dispatch | `PRODUCTION_API_URL`, default `https://api.genly.pro` in `daily_smoke.py`. |
+| `ops-daily-report.yml` | Manual dispatch only | Cron removed in the workflow file on 2026-12-07. The comment says the mail send was failing and the workflow had been disabled in GitHub. |
+
+`DB backup to R2` is not an alert. See [BACKUPS.md](BACKUPS.md).
 
 This document does not change those workflows.
 
