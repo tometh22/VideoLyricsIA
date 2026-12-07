@@ -45,23 +45,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Esperar el deploy de staging (solo en push)
+      - name: Esperar la flota de staging (solo en push)
         if: github.event_name == 'push'
         run: |
-          # Sin esta espera los renders correrían sobre el worker viejo.
-          # Tope 4 min, pero sale en cuanto /health/deploy publica este SHA.
-          url="https://api-staging.genly.pro/health/deploy"
-          echo "esperando a que staging publique $GITHUB_SHA"
-          for i in $(seq 1 24); do
-            rel="$(curl -fsS --max-time 15 "$url" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("release",""))' || true)"
-            if [ "$rel" = "$GITHUB_SHA" ]; then
-              echo "release publicado en el intento $i"
+          # /health/deploy vuelve 200 con el SHA de la API mientras los
+          # workers siguen en el release anterior. /health/ready exige el
+          # SHA, fleet_release_match y el token de runtime de la flota.
+          # Si en 10 min no llega, el job falla: seguir auditaría el renderer viejo.
+          url="https://api-staging.genly.pro/health/ready"
+          gate="lyricgen/backend/scripts/preflight/staging_release_ready.py"
+          echo "esperando la flota de staging en $GITHUB_SHA"
+          for i in $(seq 1 60); do
+            tmp="$(mktemp)"
+            code="$(curl -sS --max-time 15 -o "$tmp" -w '%{http_code}' "$url" || true)"
+            if python3 "$gate" --expected "$GITHUB_SHA" --http-status "${code:-0}" < "$tmp"; then
+              echo "flota lista en el intento $i"
+              rm -f "$tmp"
               exit 0
             fi
-            echo "intento $i: release=${rel:-sin respuesta}"
+            rm -f "$tmp"
+            echo "intento $i: http ${code:-sin respuesta}"
             sleep 10
           done
-          echo "staging no publicó este SHA en 4 min; el render sigue"
+          echo "::error::staging no tuvo la flota en $GITHUB_SHA dentro de 10 min"
+          exit 1
 
       - name: Dependencias (ffmpeg + pillow)
         run: |

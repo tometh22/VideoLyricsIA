@@ -83,24 +83,29 @@ jobs:
             echo "EDIT_SMOKE_API_URL=$staging_api" >> "$GITHUB_ENV"
           fi
 
-      - name: Wait until staging publishes this commit
+      - name: Wait until the staging fleet runs this commit
         if: github.event_name == 'push'
         run: |
-          # Sale en cuanto /health/deploy publica este SHA (el deploy de OVH
-          # suele tardar menos que el tope). Si no llega, el smoke igual corre
-          # y el fallo queda en el resultado real, no en esta espera.
-          url="${EDIT_SMOKE_API_URL%/}/health/deploy"
-          echo "esperando a que staging publique $GITHUB_SHA"
-          for i in $(seq 1 18); do
-            rel="$(curl -fsS --max-time 15 "$url" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("release",""))' || true)"
-            if [ "$rel" = "$GITHUB_SHA" ]; then
-              echo "release publicado en el intento $i"
+          # /health/deploy publica el SHA de la API antes de que los workers
+          # cambien. /health/ready exige flota y token de runtime alineados.
+          # Si no llegan en 10 min el job falla, en vez de smokear el código viejo.
+          url="${EDIT_SMOKE_API_URL%/}/health/ready"
+          gate="lyricgen/backend/scripts/preflight/staging_release_ready.py"
+          echo "esperando la flota de staging en $GITHUB_SHA"
+          for i in $(seq 1 60); do
+            tmp="$(mktemp)"
+            code="$(curl -sS --max-time 15 -o "$tmp" -w '%{http_code}' "$url" || true)"
+            if python3 "$gate" --expected "$GITHUB_SHA" --http-status "${code:-0}" < "$tmp"; then
+              echo "flota lista en el intento $i"
+              rm -f "$tmp"
               exit 0
             fi
-            echo "intento $i: release=${rel:-sin respuesta}"
+            rm -f "$tmp"
+            echo "intento $i: http ${code:-sin respuesta}"
             sleep 10
           done
-          echo "staging no publicó este SHA en 3 min; el smoke sigue"
+          echo "::error::staging no tuvo la flota en $GITHUB_SHA dentro de 10 min"
+          exit 1
 
       - name: Run edit smoke
         working-directory: lyricgen/backend
