@@ -89,7 +89,7 @@ def test_overlapping_lines_never_share_the_screen(look_id):
     second = [p for p in words if any(t in p[9].upper() for t in ("SEGUNDA", "ENCIMA"))]
     assert first and second
     assert max(_secs(p[2]) for p in first) <= 1.5 + 0.011
-    assert min(_secs(p[1]) for p in second) >= 1.5 - 0.05
+    assert min(_secs(p[1]) for p in second) >= 1.5 - 0.011
 
 
 @pytest.mark.parametrize("look_id", LOOKS)
@@ -134,6 +134,48 @@ def test_a_line_shorter_than_its_exit_stays_inside_its_window(look_id):
         if "\\1c&H000000&" in d and "\\p1" in d:
             continue                           # the scrim may lead in
         assert _secs(parts[1]) >= 1.0 - 0.011 and _secs(parts[2]) <= 1.06 + 0.011
+
+
+TIMED = {"text": "Si se calla el cantor", "start": 2.0, "end": 6.0,
+         "words": [{"word": "Si", "start": 2.10, "end": 2.30}, {"word": "se", "start": 2.50, "end": 2.70},
+                   {"word": "calla", "start": 3.00, "end": 3.50}, {"word": "el", "start": 3.80, "end": 3.95},
+                   {"word": "cantor", "start": 4.20, "end": 5.40}]}
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
+def test_every_word_reads_when_it_is_sung(look_id):
+    # Sync with the audio: a word's event starts at (or a hair before) its
+    # sung onset and is fully opaque within 70 ms — the rest of the entrance
+    # is only a settle. Exits take at most 0.26 s from the end of the line.
+    doc = L.build_look_ass([TIMED], L.LOOKS[look_id], width=1920, height=1080, duration=7.0)
+    first: dict[str, list] = {}
+    for d in _dialogues(doc):
+        if "\\p1" in d:
+            continue
+        parts = d.split(",", 9)
+        first.setdefault(parts[9].rsplit("}", 1)[1].lower(), parts)
+    assert set(first) == {"si", "se", "calla", "el", "cantor"}
+    for w in TIMED["words"]:
+        parts = first[w["word"].lower()]
+        begin = _secs(parts[1])
+        assert w["start"] - 0.10 <= begin <= w["start"]
+        opaque = re.search(r"\\t\(0,(\d+),[^)]*\\alpha&H00&\)", parts[9])
+        assert opaque and int(opaque.group(1)) <= 70
+        assert begin + int(opaque.group(1)) / 1000 <= w["start"] + 0.011
+        assert _secs(parts[2]) >= 6.0 - 0.26 - 0.011           # stays up until the exit
+    assert MN.ENTER_OPAQUE_MS <= 70 and max(v.exit_s for v in MN.VARIANTS.values()) <= 0.26
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
+def test_words_are_set_with_the_face_own_spacing(look_id):
+    look = L.LOOKS[look_id]
+    fam = MN._Family(look, 1920, 1080, 1.0)
+    tokens = "canta letra viva".split() if look.force_case == "original" else "CANTA LETRA VIVA".split()
+    placed, _block = fam.layout(tokens, None)
+    a, b = next((p, q) for p, q in zip(placed, placed[1:]) if p["row"] == q["row"])
+    gap = (b["x"] - b["w"] / 2) - (a["x"] + a["w"] / 2)
+    natural = fam.body.width(" ", int(a["fs"]))
+    assert natural * 1.0 <= gap <= natural * 1.45
 
 
 def test_a_very_long_line_is_laid_out_quickly():

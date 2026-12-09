@@ -356,10 +356,10 @@ function stackLayout(ctx) {
 // debajo; cada género cambia fuente, paleta, entrada y salida. Sin `filter`
 // (el blur por tick titila en vivo).
 export const MUSICA_KEYFRAMES = `
-  @keyframes wlp-mn-rise { 0% { opacity: 0; transform: translateY(.45em) scaleY(1.22); } 65% { opacity: 1; } 100% { opacity: 1; transform: none; } }
-  @keyframes wlp-mn-sway { 0% { opacity: 0; transform: translate(.4em, .1em) rotate(var(--mn-rot)); } 100% { opacity: 1; transform: none; } }
-  @keyframes wlp-mn-pop { 0% { opacity: 0; transform: scale(.3); } 52% { opacity: 1; transform: scale(1.16); } 100% { opacity: 1; transform: none; } }
-  @keyframes wlp-mn-slam { 0% { opacity: .45; transform: translateX(var(--mn-from)) scaleX(1.35); } 100% { opacity: 1; transform: none; } }
+  @keyframes wlp-mn-rise { 0% { opacity: 0; transform: translateY(.3em) scaleY(1.16); } 39% { opacity: 1; } 100% { opacity: 1; transform: none; } }
+  @keyframes wlp-mn-sway { 0% { opacity: 0; transform: translate(.25em, .06em) rotate(var(--mn-rot)); } 27% { opacity: 1; } 100% { opacity: 1; transform: none; } }
+  @keyframes wlp-mn-pop { 0% { opacity: 0; transform: scale(.6); } 47% { opacity: 1; transform: scale(1.12); } 100% { opacity: 1; transform: none; } }
+  @keyframes wlp-mn-slam { 0% { opacity: .6; transform: translateX(var(--mn-from)) scaleX(1.28); } 70% { opacity: 1; } 100% { opacity: 1; transform: none; } }
   @keyframes wlp-mn-draw { 0% { clip-path: inset(-60% 100% -60% 0); } 100% { clip-path: inset(-60% -30% -60% 0); } }
   @keyframes wlp-mn-out-lift { to { opacity: 0; transform: translateY(-.9em); } }
   @keyframes wlp-mn-out-mist { to { opacity: 0; transform: scaleX(1.06); } }
@@ -369,14 +369,18 @@ export const MUSICA_KEYFRAMES = `
 
 // Alto de mayúscula y ancho medio de glifo por em de cada fuente habilitada:
 // alcanzan para partir las filas y dimensionar como el render.
+// `space` = espacio entre palabras por em (el de la fuente, ×1,3 en
+// mayúsculas; el render usa ×1,15 cuando conserva las minúsculas).
 const MUSICA_METRICS = {
-  Oswald: { cap: 0.81, glyph: 0.47 },
-  Montserrat: { cap: 0.70, glyph: 0.68 },
-  "Barlow Condensed": { cap: 0.70, glyph: 0.44 },
+  Oswald: { cap: 0.81, glyph: 0.47, space: 0.33 },
+  Montserrat: { cap: 0.70, glyph: 0.68, space: 0.37 },
+  "Barlow Condensed": { cap: 0.70, glyph: 0.44, space: 0.25 },
 };
 const musicaMetrics = (face) => MUSICA_METRICS[(face?.css?.match(/'([^']+)'/) || [])[1]] || MUSICA_METRICS.Montserrat;
-const MUSICA_ENTER_S = { rise: 0.26, sway: 0.52, pop: 0.21, slam: 0.12 };
-const MUSICA_EXIT_S = { lift: 0.3, mist: 0.45, slide: 0.24, punch: 0.2 };
+// Entradas cortas y opacas enseguida: la palabra se tiene que leer cuando se
+// canta (backend ENTER_OPAQUE_MS). Las salidas se toman del final de la línea.
+const MUSICA_ENTER_S = { rise: 0.18, sway: 0.26, pop: 0.15, slam: 0.1 };
+const MUSICA_EXIT_S = { lift: 0.2, mist: 0.26, slide: 0.18, punch: 0.16 };
 const MUSICA_STROKE = {
   brush: "M0,8 C18,5 55,3.5 100,1 L100,6.5 C60,8 25,10.5 0,12 Z M94,0 L108,-1.5 L108,0 L94,2 Z M96,8 L106,6.5 L106,7.6 L96,9.6 Z",
   arc: "M0,10 C30,2 70,0 100,3 C70,2.2 30,4.4 0,10 Z",
@@ -472,20 +476,21 @@ function musicaLayout(ctx) {
   const em0 = cap0 / body.cap;
   const keyEm0 = (cap0 * (lp.keyScale || 1)) / keyM.cap;
   const widths = tokens.map((tok, i) => [...tok].length * (i === key ? keyEm0 * keyM.glyph : em0 * body.glyph));
-  const space = em0 * body.glyph * 0.66;
+  const spaceEm = body.space * (lp.forceCase === "original" ? 1.15 / 1.3 : 1);
+  const space = em0 * spaceEm;
   const maxW = FRAME_W * 0.8;
   const { rows, fit } = musicaRows(tokens, widths, space, maxW, {
     capPx: cap0, maxH: FRAME_H * 0.6, rowUnits: (row) => (row.includes(key) ? (lp.keyScale || 1) : 1),
   });
   const em = em0 * fit;
-  const exitS = Math.min(MUSICA_EXIT_S[lp.exit] || 0.3, Math.max(0.1, (live ? dur : loopS) * 0.2));
+  const exitS = Math.min(MUSICA_EXIT_S[lp.exit] || 0.2, Math.max(0.1, (live ? dur : loopS) * 0.15));
   const enterS = MUSICA_ENTER_S[lp.enter] || 0.25;
   const leaving = live && elapsed > dur - exitS;
   const dir = lineIdx % 2 === 0 ? 1 : -1;
   const wordAnim = (i) => {
     const vars = {
       "--mn-rot": `${i % 2 === 0 ? 4 : -4}deg`,
-      "--mn-from": `${(i + lineIdx) % 2 === 0 ? -3 : 3}em`,
+      "--mn-from": `${(i + lineIdx) % 2 === 0 ? -2.2 : 2.2}em`,
     };
     if (live) {
       return i <= (sungIdx ?? -1)
@@ -495,8 +500,8 @@ function musicaLayout(ctx) {
     return { ...vars, animation: `wlp-mn-${lp.enter} ${enterS}s ${sampleWordDelay(i).toFixed(2)}s ease-out both` };
   };
   const strokeAnim = live
-    ? ((sungIdx ?? -1) >= key ? { animation: "wlp-mn-draw .3s .1s ease-out both" } : { visibility: "hidden" })
-    : { animation: `wlp-mn-draw .3s ${(sampleWordDelay(key ?? 0) + 0.1).toFixed(2)}s ease-out both` };
+    ? ((sungIdx ?? -1) >= key ? { animation: "wlp-mn-draw .22s .04s ease-out both" } : { visibility: "hidden" })
+    : { animation: `wlp-mn-draw .22s ${(sampleWordDelay(key ?? 0) + 0.04).toFixed(2)}s ease-out both` };
   const exitAnim = live
     ? (leaving ? { animation: `wlp-mn-out-${lp.exit} ${exitS}s ease-in forwards` } : {})
     : { animation: `wlp-mn-out-${lp.exit} ${exitS}s ${(loopS - exitS - 0.05).toFixed(2)}s ease-in forwards` };
@@ -510,7 +515,7 @@ function musicaLayout(ctx) {
       }}
     >
       {rows.map((row, r) => (
-        <span key={r} data-look-row={r} style={{ display: "flex", alignItems: "baseline", gap: "0.3em", whiteSpace: "nowrap" }}>
+        <span key={r} data-look-row={r} style={{ display: "flex", alignItems: "baseline", gap: `${spaceEm.toFixed(3)}em`, whiteSpace: "nowrap" }}>
           {row.map((i) => {
             const isKey = i === key;
             return (

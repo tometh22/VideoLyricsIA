@@ -29,21 +29,21 @@ class Variant:
     cap: float            # body cap height as a share of the short side
     tilt: float = 0.0     # block rotation in degrees, alternating per line
     beat: str = ""        # "" | "pulse" | "shake" (key word, needs beats)
-    exit_s: float = 0.30  # longest exit
+    exit_s: float = 0.20  # longest exit (it is taken from the end of the line)
 
 
 VARIANTS: dict[str, Variant] = {
     # Words climb into place like a slow strum; the block lifts away.
-    "mn_folklore": Variant("rise", "lift", "brush", 0.112, exit_s=0.30),
+    "mn_folklore": Variant("rise", "lift", "brush", 0.112, exit_s=0.20),
     # Words drift in out of focus with a small sway (the pañuelo) and
     # dissolve opening up; the stroke is a thin arc.
-    "mn_zamba": Variant("sway", "mist", "arc", 0.098, exit_s=0.45),
+    "mn_zamba": Variant("sway", "mist", "arc", 0.098, exit_s=0.26),
     # Words bounce in on a tilted block that kicks on the beat and slides off.
     "mn_cumbia": Variant("pop", "slide", "brush", 0.116, tilt=3.0, beat="pulse",
-                         exit_s=0.24),
+                         exit_s=0.18),
     # Words slam in from alternating sides (tunga-tunga) and punch through.
     "mn_cuarteto": Variant("slam", "punch", "brush", 0.098, beat="shake",
-                           exit_s=0.20),
+                           exit_s=0.16),
 }
 
 
@@ -185,7 +185,8 @@ class _Family:
         def widths(f: float) -> tuple[list[float], float]:
             ws = [self.key.width(t, int(f * self.key_ratio)) if i == key
                   else self.body.width(t, int(f)) for i, t in enumerate(tokens)]
-            return ws, self.body.width("n", int(f)) * 0.66
+            # The face's own word space, a touch wider when set in capitals.
+            return ws, self.body.width(" ", int(f)) * (1.15 if self.look.force_case == "original" else 1.3)
 
         ws, space = widths(fs)
         floor = max(ws)       # one word alone: more rows cannot get narrower
@@ -208,7 +209,7 @@ class _Family:
         ws, space = widths(fs)
         key_cap = cap * self.look.key_scale
         gap = cap * 0.52
-        pad_key = space * 0.30 if (key is not None and self.look.key_scale > 1.1) else 0.0
+        pad_key = space * 0.15 if (key is not None and self.look.key_scale > 1.1) else 0.0
         heights = [key_cap if key in r else cap for r in rows]
         total = sum(heights) + gap * (len(rows) - 1)
         cy = self.h * 0.5
@@ -244,29 +245,37 @@ class _Family:
         return sorted(words, key=lambda d: d["i"]), block
 
 
+# A word has to READ at the moment it is sung: every entrance is opaque
+# within ENTER_OPAQUE_MS and only settles after that, and its event starts
+# ENTER_LEAD_S early so the settle does not eat into the sung onset.
+ENTER_OPAQUE_MS = 70
+ENTER_LEAD_S = 0.06
+
+
 def _enter(fam: _Family, wd: dict, n: int, org: str) -> tuple[str, int]:
     """(tags, settle ms) for a word entering at the start of its event."""
     v, x, y = fam.v, wd["x"], wd["y"]
     cap = int(round(wd["fs"] * 0.5))
     blur_rest = _n(max(fam.look.glow, 0.5) * fam.sc)
+    op = ENTER_OPAQUE_MS
     if v.enter == "rise":
-        d = int(round(cap * 0.9))
-        return (f"\\move({_n(x)},{_n(y + d)},{_n(x)},{_n(y)},0,260){org}\\alpha&HFF&\\fscy122"
-                f"\\t(0,170,\\alpha&H00&)\\t(0,260,0.5,\\fscy100)"), 260
+        d = int(round(cap * 0.6))
+        return (f"\\move({_n(x)},{_n(y + d)},{_n(x)},{_n(y)},0,180){org}\\alpha&HFF&\\fscy116"
+                f"\\t(0,{op},\\alpha&H00&)\\t(0,180,0.5,\\fscy100)"), 180
     if v.enter == "sway":
-        d = int(round(cap * 0.8))
+        d = int(round(cap * 0.5))
         frz = 4 if wd["i"] % 2 == 0 else -4
-        return (f"\\move({_n(x + d)},{_n(y + d // 4)},{_n(x)},{_n(y)},0,520){org}"
-                f"\\alpha&HFF&\\blur{_n(14 * fam.sc)}\\frz{frz}"
-                f"\\t(0,520,0.6,\\alpha&H00&\\blur{blur_rest}\\frz0)"), 520
+        return (f"\\move({_n(x + d)},{_n(y + d // 4)},{_n(x)},{_n(y)},0,260){org}"
+                f"\\alpha&HFF&\\blur{_n(8 * fam.sc)}\\frz{frz}"
+                f"\\t(0,{op},\\alpha&H00&)\\t(0,160,\\blur{blur_rest})\\t(0,260,0.6,\\frz0)"), 260
     if v.enter == "pop":
-        return (f"\\pos({_n(x)},{_n(y)}){org}\\fscx30\\fscy30\\alpha&HFF&"
-                "\\t(0,110,0.6,\\fscx116\\fscy116\\alpha&H00&)\\t(110,210,\\fscx100\\fscy100)"), 210
+        return (f"\\pos({_n(x)},{_n(y)}){org}\\fscx60\\fscy60\\alpha&HFF&"
+                f"\\t(0,{op},0.6,\\fscx112\\fscy112\\alpha&H00&)\\t({op},150,\\fscx100\\fscy100)"), 150
     side = -1 if (wd["i"] + n) % 2 == 0 else 1
-    d = int(round(fam.w * 0.16)) * side
-    return (f"\\move({_n(x + d)},{_n(y)},{_n(x)},{_n(y)},0,120){org}\\alpha&H90&"
-            f"\\blur{_n(12 * fam.sc)}\\fscx135"
-            f"\\t(0,120,\\alpha&H00&\\blur{blur_rest}\\fscx100)"), 120
+    d = int(round(fam.w * 0.12)) * side
+    return (f"\\move({_n(x + d)},{_n(y)},{_n(x)},{_n(y)},0,100){org}\\alpha&H60&"
+            f"\\blur{_n(10 * fam.sc)}\\fscx128"
+            f"\\t(0,{op},\\alpha&H00&)\\t(0,100,\\blur{blur_rest}\\fscx100)"), 100
 
 
 def _exit(fam: _Family, wd: dict, n: int, block: dict, org: str, ex_ms: int) -> str:
@@ -302,7 +311,7 @@ def _stroke_events(fam: _Family, block: dict, org: str, t_on: float, exit_at: fl
     base = (f"\\an7\\pos({_n(x0)},{_n(y0)}){org}\\bord0\\shad{_n(2 * fam.sc)}\\4a&H90&"
             f"\\1c{L._c(fam.stroke_color)}")
     pad = h * 3.5
-    draw = 260 if fam.v.stroke == "brush" else 480
+    draw = 200 if fam.v.stroke == "brush" else 300
     clip0 = f"\\clip({_n(x0 - pad)},{_n(y0 - pad)},{_n(x0 - pad + 1)},{_n(y0 + pad)})"
     clip1 = f"\\clip({_n(x0 - pad)},{_n(y0 - pad)},{_n(x0 + w * 1.25 + pad)},{_n(y0 + pad)})"
     ex = max(1, int(round((end - exit_at) * 1000)))
@@ -320,15 +329,19 @@ def _line_events(fam: _Family, n: int, tokens: list[str], timings: list[dict],
     key = L.pick_keyword(tokens)
     words, block = fam.layout(tokens, key)
     onsets = L._word_onsets(timings, start, end)
-    ex_s = min(v.exit_s, max(0.10, (end - start) * 0.2), (end - start) * 0.5)
+    ex_s = min(v.exit_s, max(0.10, (end - start) * 0.15), (end - start) * 0.5)
     exit_at = end - ex_s
     ex_ms = max(1, int(round(ex_s * 1000)))
     tilt = v.tilt * (1 if n % 2 == 0 else -1)
     org = (f"\\org({_n(block['cx'])},{_n(block['cy'])})\\frz{_n(tilt)}" if tilt else "")
     events: list[str] = []
+    # No word shows before its line's window (the look contract): the first
+    # word cannot lead, so it relies on being opaque within ENTER_OPAQUE_MS.
+    last_on = start
     for wd in words:
         i = wd["i"]
-        on = max(start, min(onsets[i], exit_at - 0.06))
+        on = max(start, last_on, min(onsets[i] - ENTER_LEAD_S, exit_at - 0.06))
+        last_on = on
         text = A._ass_escape(tokens[i])
         face = fam.face(wd["is_key"], wd["fs"]) + fam.halo
         enter, settle = _enter(fam, wd, n, org)
@@ -341,7 +354,7 @@ def _line_events(fam: _Family, n: int, tokens: list[str], timings: list[dict],
         events.append(L._dialogue(2, exit_at, end,
                                   "{\\an5\\q2" + face + _exit(fam, wd, n, block, org, ex_ms) + "}" + text))
     if key is not None:
-        events.extend(_stroke_events(fam, block, org, max(start, min(onsets[key] + 0.10, exit_at - 0.05)),
+        events.extend(_stroke_events(fam, block, org, max(start, min(onsets[key] + 0.04, exit_at - 0.05)),
                                      exit_at, end, n))
     return events
 
