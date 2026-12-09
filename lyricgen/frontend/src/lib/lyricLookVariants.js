@@ -91,6 +91,7 @@ export const STATIC_LOOK_CATALOG = {
     font("metal-mania", "Metal Mania", 400, ["heavy"]),
     font("michroma", "Michroma", 400, ["urban", "pop"]),
     font("montserrat", "Montserrat", 800, ["pop", "urban", "soft"]),
+    { ...font("montserrat-bold", "Montserrat", 700, []), label: "Montserrat Bold" },
     font("neonderthaw", "Neonderthaw", 400, ["urban", "soft"]),
     font("new-rocker", "New Rocker", 400, ["heavy"]),
     font("nunito", "Nunito", 800, ["pop", "soft"]),
@@ -467,8 +468,10 @@ export function fetchResolveLook(body, api = "", authHeaders = () => ({}), signa
 // ── Fuentes en el navegador ─────────────────────────────────────────────
 // index.html precarga las fuentes de los looks y las de las variantes. Si
 // el catálogo trae una familia que no está, se pide a Google Fonts una vez.
+// Barlow Condensed se precarga SÓLO en itálica 800 (el único archivo que usa
+// el render): pedirla de nuevo traería la cara derecha y el preview mentiría.
 const PRELOADED_FAMILIES = new Set([
-  "Anton", "Audiowide", "Bebas Neue", "Big Shoulders Display", "Caveat", "Fredoka", "Jost",
+  "Anton", "Audiowide", "Barlow Condensed", "Bebas Neue", "Big Shoulders Display", "Caveat", "Fredoka", "Jost",
   "Knewave", "Marcellus", "Michroma", "Montserrat", "Neonderthaw", "Nunito", "Outfit", "Oswald",
   "Permanent Marker", "Poppins", "Quicksand", "Roboto", "Sacramento", "Shrikhand", "Tilt Neon",
   "Metal Mania", "New Rocker", "Pirata One", "UnifrakturCook", "Black Ops One", "Bungee",

@@ -13,7 +13,6 @@ happens inside the line's approved window.
 """
 from __future__ import annotations
 
-import itertools
 import math
 import os
 from dataclasses import dataclass
@@ -63,20 +62,49 @@ def _best_rows(widths: list[float], space: float, rows: int,
                tokens: list[str] | None = None) -> tuple[float, list[list[int]]]:
     """Split the words into `rows` consecutive rows with the narrowest
     possible widest row, avoiding rows that end on a connector. Returns
-    (widest row, rows as index lists)."""
+    (widest row, rows as index lists).
+
+    Dynamic programming over (rows used, words used, weak row endings): a
+    long line has far too many splits to try one by one."""
     n = len(widths)
     rows = max(1, min(rows, n))
-    best_cost, best_w, best = float("inf"), float("inf"), [list(range(n))]
     unit = sum(widths) / max(1, n)
-    for cuts in itertools.combinations(range(1, n), rows - 1):
-        edges = (0, *cuts, n)
-        parts = [list(range(edges[i], edges[i + 1])) for i in range(rows)]
-        widest = max(sum(widths[i] for i in p) + space * (len(p) - 1) for p in parts)
-        weak = sum(1 for c in cuts if tokens and _weak_end(tokens[c - 1]))
-        cost = widest + weak * unit * 1.5
-        if cost < best_cost:
-            best_cost, best_w, best = cost, widest, parts
-    return best_w, best
+    prefix = [0.0]
+    for w in widths:
+        prefix.append(prefix[-1] + w)
+
+    def row_width(a: int, b: int) -> float:
+        return prefix[b] - prefix[a] + space * (b - a - 1)
+
+    weak = [bool(tokens) and _weak_end(tokens[i]) for i in range(n)]
+    inf = float("inf")
+    # best[r][i][k]: narrowest "widest row" using r rows for the first i
+    # words with k weak endings; back[r][i][k] remembers where the row began.
+    best = [[[inf] * (rows + 1) for _ in range(n + 1)] for _ in range(rows + 1)]
+    back = [[[None] * (rows + 1) for _ in range(n + 1)] for _ in range(rows + 1)]
+    best[0][0][0] = 0.0
+    for r in range(1, rows + 1):
+        for i in range(r, n - (rows - r) + 1):
+            add = 1 if (i < n and weak[i - 1]) else 0
+            for j in range(r - 1, i):
+                w = row_width(j, i)
+                for k in range(r):
+                    prev = best[r - 1][j][k]
+                    if prev == inf:
+                        continue
+                    cand = max(prev, w)
+                    if cand < best[r][i][k + add]:
+                        best[r][i][k + add] = cand
+                        back[r][i][k + add] = (j, k)
+    k_best = min(range(rows + 1), key=lambda k: best[rows][n][k] + k * unit * 1.5)
+    widest = best[rows][n][k_best]
+    parts: list[list[int]] = []
+    i, k = n, k_best
+    for r in range(rows, 0, -1):
+        j, k_prev = back[r][i][k]
+        parts.append(list(range(j, i)))
+        i, k = j, k_prev
+    return widest, parts[::-1]
 
 
 def stroke_points(w: float, h: float, kind: str, seed: int = 0) -> list[list[tuple[float, float]]]:
@@ -201,8 +229,10 @@ class _Family:
                 f = fs * self.key_ratio if is_key else fs
                 c = key_cap if is_key else cap
                 m = self.key if is_key else self.body
-                words.append({"i": i, "x": x + ws[i] / 2.0,
-                              "y": L._cap_center(m.path, f, baseline - c / 2.0),
+                # Whole pixels: every \\pos / \\move of a word shares them, and
+                # lyric_looks._clamp_times only fits the \\move windows it parses.
+                words.append({"i": i, "x": int(round(x + ws[i] / 2.0)),
+                              "y": int(L._cap_center(m.path, f, baseline - c / 2.0)),
                               "fs": f, "is_key": is_key, "w": ws[i], "row": r_i})
                 if is_key:
                     underline = (x, baseline + cap * 0.30, ws[i])
@@ -217,23 +247,23 @@ class _Family:
 def _enter(fam: _Family, wd: dict, n: int, org: str) -> tuple[str, int]:
     """(tags, settle ms) for a word entering at the start of its event."""
     v, x, y = fam.v, wd["x"], wd["y"]
-    cap = wd["fs"] * 0.5
+    cap = int(round(wd["fs"] * 0.5))
     blur_rest = _n(max(fam.look.glow, 0.5) * fam.sc)
     if v.enter == "rise":
-        d = cap * 0.9
+        d = int(round(cap * 0.9))
         return (f"\\move({_n(x)},{_n(y + d)},{_n(x)},{_n(y)},0,260){org}\\alpha&HFF&\\fscy122"
                 f"\\t(0,170,\\alpha&H00&)\\t(0,260,0.5,\\fscy100)"), 260
     if v.enter == "sway":
-        d = cap * 0.8
+        d = int(round(cap * 0.8))
         frz = 4 if wd["i"] % 2 == 0 else -4
-        return (f"\\move({_n(x + d)},{_n(y + d * 0.25)},{_n(x)},{_n(y)},0,520){org}"
+        return (f"\\move({_n(x + d)},{_n(y + d // 4)},{_n(x)},{_n(y)},0,520){org}"
                 f"\\alpha&HFF&\\blur{_n(14 * fam.sc)}\\frz{frz}"
                 f"\\t(0,520,0.6,\\alpha&H00&\\blur{blur_rest}\\frz0)"), 520
     if v.enter == "pop":
         return (f"\\pos({_n(x)},{_n(y)}){org}\\fscx30\\fscy30\\alpha&HFF&"
                 "\\t(0,110,0.6,\\fscx116\\fscy116\\alpha&H00&)\\t(110,210,\\fscx100\\fscy100)"), 210
     side = -1 if (wd["i"] + n) % 2 == 0 else 1
-    d = fam.w * 0.16 * side
+    d = int(round(fam.w * 0.16)) * side
     return (f"\\move({_n(x + d)},{_n(y)},{_n(x)},{_n(y)},0,120){org}\\alpha&H90&"
             f"\\blur{_n(12 * fam.sc)}\\fscx135"
             f"\\t(0,120,\\alpha&H00&\\blur{blur_rest}\\fscx100)"), 120
@@ -242,20 +272,20 @@ def _enter(fam: _Family, wd: dict, n: int, org: str) -> tuple[str, int]:
 def _exit(fam: _Family, wd: dict, n: int, block: dict, org: str, ex_ms: int) -> str:
     v, x, y = fam.v, wd["x"], wd["y"]
     if v.exit == "lift":
-        d = block["cap"] * 0.9
+        d = int(round(block["cap"] * 0.9))
         return (f"\\move({_n(x)},{_n(y)},{_n(x)},{_n(y - d)},0,{ex_ms}){org}"
                 f"\\t(0,{ex_ms},1.4,\\alpha&HFF&)")
     if v.exit == "mist":
         k = 1.06
-        return (f"\\move({_n(x)},{_n(y)},{_n(block['cx'] + (x - block['cx']) * k)},{_n(y)},0,{ex_ms}){org}"
+        return (f"\\move({_n(x)},{_n(y)},{int(round(block['cx'] + (x - block['cx']) * k))},{_n(y)},0,{ex_ms}){org}"
                 f"\\t(0,{ex_ms},0.8,\\blur{_n(16 * fam.sc)}\\alpha&HFF&)")
     if v.exit == "slide":
-        d = fam.w * 0.22 * (1 if n % 2 == 0 else -1)
+        d = int(round(fam.w * 0.22)) * (1 if n % 2 == 0 else -1)
         return (f"\\move({_n(x)},{_n(y)},{_n(x + d)},{_n(y)},0,{ex_ms}){org}"
                 f"\\t(0,{ex_ms},1.6,\\alpha&HFF&\\blur{_n(10 * fam.sc)})")
     k = 1.38
-    return (f"\\move({_n(x)},{_n(y)},{_n(block['cx'] + (x - block['cx']) * k)},"
-            f"{_n(block['cy'] + (y - block['cy']) * k)},0,{ex_ms}){org}"
+    return (f"\\move({_n(x)},{_n(y)},{int(round(block['cx'] + (x - block['cx']) * k))},"
+            f"{int(round(block['cy'] + (y - block['cy']) * k))},0,{ex_ms}){org}"
             f"\\t(0,{ex_ms},0.7,\\fscx{int(k * 100)}\\fscy{int(k * 100)}"
             f"\\blur{_n(12 * fam.sc)}\\alpha&HFF&)")
 
@@ -275,7 +305,6 @@ def _stroke_events(fam: _Family, block: dict, org: str, t_on: float, exit_at: fl
     draw = 260 if fam.v.stroke == "brush" else 480
     clip0 = f"\\clip({_n(x0 - pad)},{_n(y0 - pad)},{_n(x0 - pad + 1)},{_n(y0 + pad)})"
     clip1 = f"\\clip({_n(x0 - pad)},{_n(y0 - pad)},{_n(x0 + w * 1.25 + pad)},{_n(y0 + pad)})"
-    t_on = min(t_on, exit_at - 0.05)
     ex = max(1, int(round((end - exit_at) * 1000)))
     return [
         L._dialogue(layer, t_on, exit_at,
@@ -291,7 +320,7 @@ def _line_events(fam: _Family, n: int, tokens: list[str], timings: list[dict],
     key = L.pick_keyword(tokens)
     words, block = fam.layout(tokens, key)
     onsets = L._word_onsets(timings, start, end)
-    ex_s = min(v.exit_s, max(0.10, (end - start) * 0.2))
+    ex_s = min(v.exit_s, max(0.10, (end - start) * 0.2), (end - start) * 0.5)
     exit_at = end - ex_s
     ex_ms = max(1, int(round(ex_s * 1000)))
     tilt = v.tilt * (1 if n % 2 == 0 else -1)
@@ -299,7 +328,7 @@ def _line_events(fam: _Family, n: int, tokens: list[str], timings: list[dict],
     events: list[str] = []
     for wd in words:
         i = wd["i"]
-        on = min(onsets[i], max(start, exit_at - 0.06))
+        on = max(start, min(onsets[i], exit_at - 0.06))
         text = A._ass_escape(tokens[i])
         face = fam.face(wd["is_key"], wd["fs"]) + fam.halo
         enter, settle = _enter(fam, wd, n, org)
@@ -312,7 +341,8 @@ def _line_events(fam: _Family, n: int, tokens: list[str], timings: list[dict],
         events.append(L._dialogue(2, exit_at, end,
                                   "{\\an5\\q2" + face + _exit(fam, wd, n, block, org, ex_ms) + "}" + text))
     if key is not None:
-        events.extend(_stroke_events(fam, block, org, onsets[key] + 0.10, exit_at, end, n))
+        events.extend(_stroke_events(fam, block, org, max(start, min(onsets[key] + 0.10, exit_at - 0.05)),
+                                     exit_at, end, n))
     return events
 
 

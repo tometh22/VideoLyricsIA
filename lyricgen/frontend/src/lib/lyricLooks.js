@@ -665,7 +665,10 @@ export function lookOwnsBackground(value) {
  */
 export function lookTitleFaces(look) {
   if (!look || !look.preview) return { artist: null, song: null, artistColor: null };
-  const key = look.preview.keyFont || null;
+  // Una "destacada" igual a la del cuerpo no es una destacada propia (el
+  // backend no tiene key_font): sin acento, igual que el render.
+  const own = look.preview.keyFont || null;
+  const key = own && look.font && own.css === look.font.css && own.weight === look.font.weight ? null : own;
   const accent = key ? look.preview.accent || null : null;
   if (look.preview.layout === "musica") {
     return { artist: look.font, song: key || look.font, artistColor: accent };

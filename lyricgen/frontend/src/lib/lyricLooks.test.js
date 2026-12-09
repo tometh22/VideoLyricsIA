@@ -144,10 +144,15 @@ describe("«Música Nuestra»", () => {
     expect(folk.song.css).toContain("Barlow Condensed");
     expect(folk.artist.css).toContain("Oswald");
     expect(folk.artistColor).toBe("#F6B93B");
-    // Cumbia no tiene destacada propia: todo en su fuente, sin acento.
+    // Cumbia no tiene destacada propia: todo en su fuente, sin acento…
     const cumbia = lookTitleFaces(getLyricLook("mn_cumbia"));
     expect(cumbia.song).toBe(cumbia.artist);
     expect(cumbia.artistColor).toBeNull();
+    // …tampoco cuando /resolve le informa como "destacada" su misma fuente.
+    const base = getLyricLook("mn_cumbia");
+    const resolved = lookTitleFaces({ ...base, preview: { ...base.preview, keyFont: { ...base.font } } });
+    expect(resolved.artistColor).toBeNull();
+    expect(resolved.song.css).toContain("Barlow Condensed");
     // Los demás looks siguen igual: artista en la destacada, canción en la de la letra.
     const esc = lookTitleFaces(getLyricLook("escalera"));
     expect(esc.artist.css).toContain("Knewave");

@@ -388,27 +388,52 @@ const musicaWeakEnd = (tok) => {
   return bare.length > 0 && bare.length <= 3 && isFunctionWord(tok) && !/[,.;!?]$/.test(tok.trim());
 };
 
-/** Filas consecutivas con la fila más ancha lo más angosta posible
- * (backend lyric_musica_nuestra._best_rows). Devuelve índices por fila. */
-function musicaBestRows(tokens, widths, space, rows) {
+/** Filas consecutivas con la fila más ancha lo más angosta posible, sin
+ * terminar filas en un conector (backend lyric_musica_nuestra._best_rows):
+ * programación dinámica sobre (filas, palabras, finales débiles). */
+function musicaBestRows(tokens, widths, space, rowCount) {
   const n = tokens.length;
+  const rows = Math.max(1, Math.min(rowCount, n));
   const unit = widths.reduce((a, b) => a + b, 0) / n;
-  let out = null;
-  const walk = (start, left, parts) => {
-    if (left === 1) {
-      const all = [...parts, Array.from({ length: n - start }, (_, k) => start + k)];
-      const widest = Math.max(...all.map((p) => p.reduce((a, i) => a + widths[i], 0) + space * (p.length - 1)));
-      const weak = all.slice(0, -1).filter((p) => musicaWeakEnd(tokens[p[p.length - 1]])).length;
-      const cost = widest + weak * unit * 1.5;
-      if (!out || cost < out.cost) out = { cost, widest, rows: all };
-      return;
+  const prefix = [0];
+  widths.forEach((w) => prefix.push(prefix[prefix.length - 1] + w));
+  const rowWidth = (a, b) => prefix[b] - prefix[a] + space * (b - a - 1);
+  const weak = tokens.map(musicaWeakEnd);
+  const grid = () => Array.from({ length: rows + 1 }, () => Array.from({ length: n + 1 }, () => Array(rows + 1).fill(Infinity)));
+  const best = grid();
+  const back = grid();
+  best[0][0][0] = 0;
+  for (let r = 1; r <= rows; r += 1) {
+    for (let i = r; i <= n - (rows - r); i += 1) {
+      const add = i < n && weak[i - 1] ? 1 : 0;
+      for (let j = r - 1; j < i; j += 1) {
+        const w = rowWidth(j, i);
+        for (let k = 0; k < r; k += 1) {
+          const prev = best[r - 1][j][k];
+          if (prev === Infinity) continue;
+          const cand = Math.max(prev, w);
+          if (cand < best[r][i][k + add]) {
+            best[r][i][k + add] = cand;
+            back[r][i][k + add] = [j, k];
+          }
+        }
+      }
     }
-    for (let end = start + 1; end <= n - (left - 1); end += 1) {
-      walk(end, left - 1, [...parts, Array.from({ length: end - start }, (_, k) => start + k)]);
-    }
-  };
-  walk(0, Math.max(1, Math.min(rows, n)), []);
-  return out;
+  }
+  let kBest = 0;
+  for (let k = 1; k <= rows; k += 1) {
+    if (best[rows][n][k] + k * unit * 1.5 < best[rows][n][kBest] + kBest * unit * 1.5) kBest = k;
+  }
+  const parts = [];
+  let i = n;
+  let k = kBest;
+  for (let r = rows; r >= 1; r -= 1) {
+    const [j, kPrev] = back[r][i][k];
+    parts.unshift(Array.from({ length: i - j }, (_, x) => j + x));
+    i = j;
+    k = kPrev;
+  }
+  return { widest: best[rows][n][kBest], rows: parts };
 }
 
 /**

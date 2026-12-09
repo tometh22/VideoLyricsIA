@@ -105,6 +105,8 @@ FONTS = {
     "metal-mania": ("MetalMania-Regular.ttf", "Metal Mania", "Metal Mania", 400, ("heavy",), ("display",)),
     "michroma": ("Michroma-Regular.ttf", "Michroma", "Michroma", 400, ("urban", "pop"), ("text", "display")),
     "montserrat": ("Montserrat-ExtraBold.ttf", "Montserrat", "Montserrat", 800, ("pop", "urban", "soft"), ("text", "ui", "display")),
+    # No families either: the body face of «Música Nuestra» · Zamba (weight 700).
+    "montserrat-bold": ("Montserrat-Bold.ttf", "Montserrat Bold", "Montserrat", 700, (), ("text",)),
     "neonderthaw": ("Neonderthaw-Regular.ttf", "Neonderthaw", "Neonderthaw", 400, ("urban", "soft"), ("script",)),
     "new-rocker": ("NewRocker-Regular.ttf", "New Rocker", "New Rocker", 400, ("heavy",), ("display",)),
     "nunito": ("Nunito-ExtraBold.ttf", "Nunito", "Nunito", 800, ("pop", "soft"), ("text", "ui")),
@@ -272,6 +274,8 @@ def recipe_for(look_id: str, genre: str, seed_key: str, variant: int) -> Recipe:
     look = L.LOOKS[look_id]
     family = family_of(genre) or NATIVE.get(look_id, "pop")
     variant = max(0, int(variant or 0))
+    if look_id in MUSICA_NUESTRA_LOOKS:
+        variant = 0       # the client approved exactly these faces: no other variant exists
     if variant == 0 and (family == NATIVE.get(look_id) or look_id in _ORIGINAL_AUTO_LOOKS):
         main = _FONT_BY_FILE.get(look.font_file, "montserrat")
         key = _FONT_BY_FILE.get(look.key_font or look.font_file, main)

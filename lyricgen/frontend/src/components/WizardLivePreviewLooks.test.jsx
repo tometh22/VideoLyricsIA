@@ -687,6 +687,14 @@ describe("WizardLivePreview — «Música Nuestra»", () => {
     expect(musicaRows([], [], 40, 1536)).toEqual({ rows: [], fit: 1 });
   });
 
+  it("una línea de 70 palabras se parte sin colgar el preview", () => {
+    const tokens = Array.from({ length: 70 }, (_, i) => `PALABRA${i}`);
+    const t0 = performance.now();
+    const { rows } = musicaRows(tokens, tokens.map(() => 200), 40, 1536, { capPx: 120, maxH: 648 });
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(rows.flat()).toEqual(tokens.map((_, i) => i));
+  });
+
   it("una línea muy larga toma más filas antes de achicarse", () => {
     const tokens = Array.from({ length: 24 }, (_, i) => `PALABRA${i}`);
     const widths = tokens.map(() => 300);

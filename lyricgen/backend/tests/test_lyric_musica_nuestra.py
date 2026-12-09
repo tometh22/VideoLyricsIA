@@ -92,6 +92,78 @@ def test_overlapping_lines_never_share_the_screen(look_id):
     assert min(_secs(p[1]) for p in second) >= 1.5 - 0.05
 
 
+@pytest.mark.parametrize("look_id", LOOKS)
+@pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920)])
+def test_a_late_word_lands_before_the_exit_instead_of_jumping(look_id, size):
+    # Synthesized timings put the last word right before the exit: its
+    # entrance has less time than its design length, so it must be fitted
+    # into the event (whole-pixel \move, clamped by _clamp_times) and end
+    # exactly where the exit event starts.
+    w, h = size
+    doc = L.build_look_ass([LINE], L.LOOKS[look_id], width=w, height=h, duration=6.0)
+    moves = re.compile(r"\\move\((-?\d+),(-?\d+),(-?\d+),(-?\d+),(\d+),(\d+)\)")
+    position = re.compile(r"\\pos\((-?\d+),(-?\d+)\)")
+    rest: dict[str, tuple[str, str]] = {}
+    seen_move = False
+    for d in _dialogues(doc):
+        if "\\p1" in d:
+            continue
+        parts = d.split(",", 9)
+        dur_ms = round((_secs(parts[2]) - _secs(parts[1])) * 1000)
+        assert parts[9].count("\\move(") == len(moves.findall(parts[9]))    # no decimals slipped in
+        for m in moves.finditer(parts[9]):
+            seen_move = True
+            assert int(m.group(6)) <= dur_ms + 10      # ASS clock: centiseconds
+        word = parts[9].rsplit("}", 1)[1]
+        m, pos = moves.search(parts[9]), position.search(parts[9])
+        start_xy = (m.group(1), m.group(2)) if m else (pos.group(1), pos.group(2))
+        end_xy = (m.group(3), m.group(4)) if m else start_xy
+        if word in rest:                       # the exit event of this word
+            assert start_xy == rest.pop(word)
+        else:
+            rest[word] = end_xy
+    assert seen_move and not rest
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
+def test_a_line_shorter_than_its_exit_stays_inside_its_window(look_id):
+    seg = {"text": "Vivo", "start": 1.0, "end": 1.06}
+    doc = L.build_look_ass([seg], L.LOOKS[look_id], width=1920, height=1080, duration=3.0)
+    for d in _dialogues(doc):
+        parts = d.split(",", 9)
+        if "\\1c&H000000&" in d and "\\p1" in d:
+            continue                           # the scrim may lead in
+        assert _secs(parts[1]) >= 1.0 - 0.011 and _secs(parts[2]) <= 1.06 + 0.011
+
+
+def test_a_very_long_line_is_laid_out_quickly():
+    import time
+    seg = {"text": " ".join(f"palabra{i}" for i in range(70)), "start": 0.0, "end": 20.0}
+    t0 = time.perf_counter()
+    for look_id in LOOKS:
+        L.build_look_ass([seg], L.LOOKS[look_id], width=1080, height=1920, duration=21.0)
+    assert time.perf_counter() - t0 < 5.0
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
+def test_every_variant_keeps_the_approved_faces(look_id):
+    for variant in (1, 3, 17):
+        look, info = R.resolve(look_id, genre="rock", variant=variant, seed_key="artista|tema")
+        assert look == L.LOOKS[look_id]
+        assert info["variant"] == 0
+
+
+def test_resolve_reports_the_faces_the_render_uses():
+    _look, zamba = R.resolve("mn_zamba", seed_key="a|b")
+    assert (zamba["fonts"]["main"]["css_family"], zamba["fonts"]["main"]["weight"]) == ("Montserrat", 700)
+    assert zamba["fonts"]["key"]["css_family"] == "Barlow Condensed"
+    _look, cumbia = R.resolve("mn_cumbia", seed_key="a|b")
+    assert cumbia["fonts"]["main"] == cumbia["fonts"]["key"]      # no display face of its own
+    assert R._font_pool("soft", "text") == sorted(R._font_pool("soft", "text"))
+    assert not any(f in R._font_pool(fam, role) for f in ("barlow-condensed", "montserrat-bold")
+                   for fam in R.FAMILIES for role in ("text", "display", "hand", "script", "ui"))
+
+
 def test_rows_do_not_end_on_a_connector():
     fam = MN._Family(L.LOOKS["mn_cuarteto"], 1920, 1080, 1.0)
     tokens = "AUNQUE TE IMPORTE POCO LO QUE ESTÉ DICIENDO".split()
