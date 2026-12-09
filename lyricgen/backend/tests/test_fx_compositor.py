@@ -200,6 +200,162 @@ def test_photo_transform_effects_derive_pixels_from_background(effect, contract)
     assert "[bg]" in fc and "[bl]" in fc
 
 
+def test_displace_effects_evaluate_geq_on_axis_strips():
+    """heatwave and liquid_glass must not run a full-frame geq.
+
+    A 1080p geq of both displace maps, three planes each, on every frame is
+    what pushed the libass pass past 1800s on a ~5 minute video. The fields
+    are separable, so geq runs on a 2px strip and is replicated.
+    """
+    heat, _, _ = fx.build_video_filter(
+        ass_basename=None, font_dir="", width=1920, height=1080, effect="heatwave",
+    )
+    liquid, _, _ = fx.build_video_filter(
+        ass_basename=None, font_dir="", width=1920, height=1080,
+        effect="liquid_glass",
+    )
+    for fc, n_terms, opacity in ((heat, 2, "0.26"), (liquid, 3, "0.34")):
+        assert fc.count("geq=lum=") == n_terms
+        assert "geq=r=" not in fc
+        assert "scale=2:1080:flags=neighbor,format=gray,geq=lum=" in fc
+        assert "scale=1920:2:flags=neighbor,format=gray,geq=lum=" in fc
+        assert "scale=1920:1080:flags=neighbor,format=gbrp" in fc
+        assert "displace=edge=mirror" in fc
+        assert f"all_opacity={opacity}" in fc
+        assert "T*" in fc
+    assert "grainmerge" not in heat
+    assert liquid.count("blend=all_mode=grainmerge") == 1
+    for _axis, expr in fx._HEATWAVE_X_TERMS + fx._HEATWAVE_Y_TERMS:
+        assert expr in heat
+    for _axis, expr in fx._LIQUID_GLASS_X_TERMS + fx._LIQUID_GLASS_Y_TERMS:
+        assert expr in liquid
+
+    portrait, _, _ = fx.build_video_filter(
+        ass_basename=None, font_dir="", width=1080, height=1920, effect="heatwave",
+    )
+    assert "scale=2:1920:flags=neighbor,format=gray,geq=lum=" in portrait
+    assert "scale=1080:2:flags=neighbor,format=gray,geq=lum=" in portrait
+    assert "scale=1080:1920:flags=neighbor,format=gbrp" in portrait
+
+    untouched, _, _ = fx.build_video_filter(
+        ass_basename=None, font_dir="", width=1920, height=1080, effect="rgb_glitch",
+    )
+    assert "geq=" not in untouched
+
+
+def _legacy_full_frame_displace(effect: str) -> str:
+    """The pre-optimization geq, kept as the visual reference."""
+    if effect == "heatwave":
+        x_expr = "128+11*sin(2*PI*(Y/H*5-T*0.45))"
+        y_expr = "128+3*cos(2*PI*(X/W*2+T*0.20))"
+    elif effect == "liquid_glass":
+        x_expr = (
+            "128+15*sin(2*PI*(Y/H+T*0.22))"
+            "+5*sin(2*PI*(X/W*2-T*0.10))"
+        )
+        y_expr = "128+7*cos(2*PI*(X/W+T*0.15))"
+    else:
+        raise AssertionError(effect)
+    return (
+        "[0:v]format=gbrp,split=3[src][bx][by];"
+        f"[bx]geq=r='{x_expr}':g='{x_expr}':b='{x_expr}'[xm];"
+        f"[by]geq=r='{y_expr}':g='{y_expr}':b='{y_expr}'[ym];"
+        "[src][xm][ym]displace=edge=mirror,format=rgb24[out]"
+    )
+
+
+def _strip_displace_graph(effect: str, width: int, height: int) -> str:
+    if effect == "heatwave":
+        body = fx._separable_displace_graph(
+            tag="heat",
+            x_terms=fx._HEATWAVE_X_TERMS,
+            y_terms=fx._HEATWAVE_Y_TERMS,
+            width=width,
+            height=height,
+            warped_label="warped",
+        )
+        warped = "warped"
+    else:
+        body = fx._separable_displace_graph(
+            tag="liq",
+            x_terms=fx._LIQUID_GLASS_X_TERMS,
+            y_terms=fx._LIQUID_GLASS_Y_TERMS,
+            width=width,
+            height=height,
+            warped_label="liq",
+        )
+        warped = "liq"
+    return f"[0:v]format=gbrp[bg];{body};[{warped}]format=rgb24[out]"
+
+
+def _render_displace_frames(graph: str, ppm: str, width: int, height: int,
+                            frames: int, fps: int = 24) -> np.ndarray:
+    result = subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-loop", "1", "-framerate", str(fps), "-i", ppm,
+            "-filter_complex", graph,
+            "-map", "[out]", "-frames:v", str(frames),
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=60,
+    )
+    frame_bytes = width * height * 3
+    assert len(result.stdout) == frame_bytes * frames
+    return np.frombuffer(result.stdout, dtype=np.uint8).reshape(
+        frames, height, width, 3
+    )
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+@pytest.mark.parametrize(
+    ("effect", "size", "frames"),
+    [
+        ("heatwave", (320, 180), 8),
+        ("liquid_glass", (320, 180), 8),
+        ("heatwave", (180, 320), 4),
+    ],
+)
+def test_strip_displace_matches_full_frame_geq(tmp_path, effect, size, frames):
+    """The strip evaluation stays on the previous warp.
+
+    heatwave is a single term per map, so the frames match the old geq
+    exactly. liquid_glass adds two truncated terms with grainmerge, which
+    is allowed to differ by one displacement level — on a smooth gradient
+    that stays well under a couple of code values per channel.
+    """
+    width, height = size
+    yy, xx = np.indices((height, width))
+    image = np.zeros((height, width, 3), np.uint8)
+    image[:, :, 0] = (xx * 255 / max(1, width - 1)).astype(np.uint8)
+    image[:, :, 1] = (yy * 255 / max(1, height - 1)).astype(np.uint8)
+    image[:, :, 2] = np.clip(
+        128 + 40 * np.sin(xx / width * 2 * np.pi * 3), 0, 255
+    ).astype(np.uint8)
+    ppm = tmp_path / "src.ppm"
+    with open(ppm, "wb") as handle:
+        handle.write(f"P6\n{width} {height}\n255\n".encode())
+        handle.write(np.ascontiguousarray(image).tobytes())
+
+    legacy = _render_displace_frames(
+        _legacy_full_frame_displace(effect), str(ppm), width, height, frames,
+    )
+    updated = _render_displace_frames(
+        _strip_displace_graph(effect, width, height), str(ppm), width, height, frames,
+    )
+    delta = np.abs(legacy.astype(np.int16) - updated.astype(np.int16))
+    # The field has to move across the clip; a frozen map would still match
+    # at t=0 and hide a dropped T term.
+    motion = np.abs(legacy[0].astype(np.int16) - legacy[-1].astype(np.int16)).mean()
+    assert motion > 1.0
+    if effect == "heatwave":
+        assert int(delta.max()) == 0
+    else:
+        assert delta.mean() < 2.0
+
+
 @pytest.mark.parametrize("effect", list(fx.PIXEL_TRANSFORM_EFFECTS))
 def test_moviepy_fallback_also_transforms_selected_photo(effect):
     yy, xx = np.indices((90, 160))
