@@ -56,7 +56,13 @@ def test_poster_draws_with_the_effective_look_font(monkeypatch, look_id):
     monkeypatch.setattr(tp, '_font', spy)
     layer, st, _layout = tp.text_layer(look, artist='Diego Faria', title='Rosa de Fogo')
     assert layer.getchannel('A').getbbox() is not None
-    assert os.path.basename(st.title_font) == look.font_file
+    # «Música Nuestra» sets the title in its display face and the artist in
+    # the body face; every other look titles in its lyric font.
+    title_font = look.font_file
+    if look.layout == looks.MUSICA_NUESTRA_LAYOUT:
+        title_font = look.key_font or look.font_file
+    assert os.path.basename(st.title_font) == title_font
+    assert title_font in used
     assert look.font_file in used
     assert 'Montserrat-ExtraBold.ttf' not in used or look.font_file == 'Montserrat-ExtraBold.ttf'
 

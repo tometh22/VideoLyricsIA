@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.229] - 2026-12-09
+
+### Added
+- «Música Nuestra»: cuatro looks de letra para la campaña MusicaNuestra de UMG Argentina, uno por género (Folklore, Zamba, Cumbia y Cuarteto), sólo con las tres fuentes habilitadas por el cliente (Montserrat, Oswald Bold y Barlow Condensed). La letra se arma palabra por palabra en un bloque grande y centrado, con la palabra clave en el color del género sobre un trazo pintado; cada género tiene su paleta, su entrada y su salida. Se eligen en el wizard, el editor y los grupos de campaña, y las variantes automáticas nunca les cambian fuentes ni colores.
+- La miniatura de estos looks pone el título grande en Barlow Condensed itálica sobre el trazo pintado y el artista chico arriba; la placa de inicio del video usa las mismas fuentes.
+
 ## [1.1.228] - 2026-12-04
 
 - La oferta del piloto de Genly Studio aclara en los tres idiomas que incluye 5 canciones y 20 archivos, con un Canvas de Spotify por canción, a USD 25 por canción.

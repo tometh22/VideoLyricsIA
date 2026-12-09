@@ -19094,16 +19094,18 @@ def _render_lyrics_ass(
         # the artist takes the look's display face (its key-word font when it
         # has one, e.g. Metal Mania), the song the look's lyric font. Fonts
         # the operator picked explicitly still win.
-        _look_artist_font = ""
+        _look_artist_font = _look_song_font = ""
         if look is not None and not (lyric_look_opts or {}).get("legacy"):
-            _look_artist_font = os.path.join(_FONTS_DIR, look.key_font or look.font_file)
+            _artist_face, _song_face = _looks.title_faces(look)
+            _look_artist_font = os.path.join(_FONTS_DIR, _artist_face)
+            _look_song_font = os.path.join(_FONTS_DIR, _song_face)
         elif look is None:
             # No look: the artist speaks the video's own font too, never the
             # generic Montserrat card (Tomás, 26-nov).
             _look_artist_font = font_path or ""
         title_artist_path = (_resolve_font(title_artist_font)
                              or _look_artist_font or extrabold_font)
-        title_song_path = _resolve_font(title_song_font) or font_path
+        title_song_path = _resolve_font(title_song_font) or _look_song_font or font_path
         title_artist_family, _ = _ass.font_family(title_artist_path)
         title_song_family, _ = _ass.font_family(title_song_path)
         artist_family, _ = _ass.font_family(extrabold_font)
@@ -21110,13 +21112,15 @@ def generate_thumbnail(
     extrabold = os.path.join(_FONTS_DIR, "Montserrat-ExtraBold.ttf")
     if not os.path.isfile(extrabold):
         extrabold = font_path
-    look_artist_path = ""
+    look_artist_path = look_song_path = ""
     if look is not None and not (lyric_look_opts or {}).get("legacy"):
-        look_artist_path = os.path.join(_FONTS_DIR, look.key_font or look.font_file)
+        _artist_face, _song_face = _looks.title_faces(look)
+        look_artist_path = os.path.join(_FONTS_DIR, _artist_face)
+        look_song_path = os.path.join(_FONTS_DIR, _song_face)
     elif look is None:
         look_artist_path = font_path
     artist_path = _resolve_font(title_artist_font) or look_artist_path or extrabold
-    song_path = _resolve_font(title_song_font) or font_path
+    song_path = _resolve_font(title_song_font) or look_song_path or font_path
     if look is not None and _thumbnail_poster_enabled():
         # Looks get a poster composition in the look's own typography (see
         # thumbnail_poster). Any failure keeps the libass title card below:

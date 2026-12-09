@@ -6,7 +6,7 @@ import { render, cleanup, act, waitFor } from "@testing-library/react";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { useRef } from "react";
 import WizardLivePreview, { lookLineMotionStyle, LOOK_LOOP_S } from "./WizardLivePreview";
-import { arcGeometry, ARC_TOP_MIN } from "./lookPreviewLayouts";
+import { arcGeometry, ARC_TOP_MIN, musicaRows } from "./lookPreviewLayouts";
 
 vi.mock("../i18n", () => ({
   useI18n: () => ({ t: (_key, fallback) => fallback }),
@@ -644,6 +644,64 @@ describe("WizardLivePreview — composiciones aprobadas", () => {
       const texts = [...container.querySelectorAll("[data-editorial-look] text")].map(n => n.textContent).join(" ");
       expect(texts).toBe(texts.toLowerCase());
     }
+  });
+});
+
+describe("WizardLivePreview — «Música Nuestra»", () => {
+  // La muestra del preview es la frase fija "esta es tu letra".
+  it.each([["mn_folklore", "rise"], ["mn_zamba", "sway"], ["mn_cumbia", "pop"], ["mn_cuarteto", "slam"]])(
+    "%s arma el bloque palabra por palabra con la clave y su trazo", (code, enter) => {
+      const { container } = renderLook({ lyricLook: code });
+      const block = container.querySelector("[data-look-musica]");
+      expect(block.dataset.lookMusica).toBe(enter);
+      const words = [...block.querySelectorAll("[data-look-word]")];
+      expect(words).toHaveLength(4);
+      expect(words.every((w) => w.style.animation.includes(`wlp-mn-${enter}`))).toBe(true);
+      const keys = block.querySelectorAll('[data-look-key="true"]');
+      expect(keys).toHaveLength(1);
+      expect(keys[0].textContent.toLowerCase()).toBe("letra");
+      expect(keys[0].querySelector("[data-look-stroke]")).not.toBeNull();
+      expect(block.querySelectorAll("[data-look-row]")).toHaveLength(2);
+    },
+  );
+
+  it("zamba conserva las minúsculas de la letra; el resto respeta el case elegido", () => {
+    const text = (code) => [...renderLook({ lyricLook: code, textCase: "upper" }).container
+      .querySelectorAll("[data-look-word]")].map((w) => w.textContent).join(" ");
+    expect(text("mn_zamba")).toBe("esta es tu letra");
+    cleanup();
+    expect(text("mn_folklore")).toBe("ESTA ES TU LETRA");
+  });
+
+  it("ninguna fila termina en un conector (igual que el render)", () => {
+    const tokens = "AUNQUE TE IMPORTE POCO LO QUE ESTÉ DICIENDO".split(" ");
+    const widths = tokens.map((tok) => tok.length * 60);
+    const { rows, fit } = musicaRows(tokens, widths, 40, 1536);
+    expect(rows.flat()).toEqual(tokens.map((_, i) => i));
+    expect(fit).toBeGreaterThan(0);
+    const ends = rows.slice(0, -1).map((r) => tokens[r[r.length - 1]]);
+    expect(ends.some((w) => ["LO", "QUE", "TE"].includes(w))).toBe(false);
+    // Tres palabras o menos: una sola fila; una palabra sola nunca se parte.
+    expect(musicaRows(["A", "TI", "SOLA"], [60, 120, 240], 40, 1536).rows).toEqual([[0, 1, 2]]);
+    expect(musicaRows(["VIVO"], [240], 40, 100).rows).toEqual([[0]]);
+    expect(musicaRows([], [], 40, 1536)).toEqual({ rows: [], fit: 1 });
+  });
+
+  it("una línea de 70 palabras se parte sin colgar el preview", () => {
+    const tokens = Array.from({ length: 70 }, (_, i) => `PALABRA${i}`);
+    const t0 = performance.now();
+    const { rows } = musicaRows(tokens, tokens.map(() => 200), 40, 1536, { capPx: 120, maxH: 648 });
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(rows.flat()).toEqual(tokens.map((_, i) => i));
+  });
+
+  it("una línea muy larga toma más filas antes de achicarse", () => {
+    const tokens = Array.from({ length: 24 }, (_, i) => `PALABRA${i}`);
+    const widths = tokens.map(() => 300);
+    const { rows, fit } = musicaRows(tokens, widths, 40, 1536, { capPx: 120, maxH: 648 });
+    expect(rows.length).toBeGreaterThanOrEqual(4);
+    expect(rows.length).toBeLessThanOrEqual(5);
+    expect(fit).toBeLessThan(1);
   });
 });
 

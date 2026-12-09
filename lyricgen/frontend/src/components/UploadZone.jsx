@@ -10,7 +10,7 @@ import { track } from "../lib/telemetryTrack";
 import { inspiredByLyricsForSceneMode } from "../lib/sceneMode";
 import { CONCEPT_CODES, EFFECT_CODES, MOVEMENT_CODES } from "../lib/catalogCodes";
 import { MOVEMENT_LABELS, EFFECT_LABELS, FONT_LABELS } from "../lib/optionLabels";
-import { lyricLookOptions, getLyricLook, normalizeLyricLook, lookLockedNote, lookFontLockedNote, lookOwnsBackground, lookBeatSync } from "../lib/lyricLooks";
+import { lyricLookOptions, getLyricLook, normalizeLyricLook, lookLockedNote, lookFontLockedNote, lookOwnsBackground, lookBeatSync, lookTitleFaces } from "../lib/lyricLooks";
 import { catalogFamily, genreFamily, lookWithVariant, makeLookResolvedPin, orderLooksForFamily } from "../lib/lyricLookVariants";
 import { useLookVariant } from "../hooks/useLookVariant";
 import LookVariantPanel from "./LookVariantPanel";
@@ -1104,6 +1104,25 @@ export default function UploadZone({
     const w0 = words[0];
     const wl = words[words.length - 1];
     const own = p.forceCase === "original" ? t("upload.sample_words").split(" ") : words;
+    if (p.layout === "musica") {
+      // «Música Nuestra»: bloque centrado, la clave en el acento sobre el trazo.
+      const keyFont = p.keyFont || look.font;
+      return (
+        <span className="flex flex-col items-center leading-none" style={{ transform: p.tilt ? `rotate(${-p.tilt}deg)` : undefined }}>
+          <span style={{ ...base, fontSize: "14px", animation: "lcard-wordpop 2.6s infinite both" }}>{own.slice(0, -1).join(" ")}</span>
+          <span
+            style={{
+              ...base, position: "relative", marginTop: "3px", fontSize: "21px",
+              fontFamily: keyFont.css, fontWeight: keyFont.weight, color: p.accent,
+              animation: "lcard-wordpop 2.6s .4s infinite both",
+            }}
+          >
+            {own[own.length - 1]}
+            <span style={{ position: "absolute", left: "-4%", right: "-8%", bottom: "-4px", height: "3px", borderRadius: "3px", background: p.strokeColor, transform: "rotate(-1.5deg)" }} />
+          </span>
+        </span>
+      );
+    }
     if (p.motion === "one_word") {
       // Una por una: una palabra por vez, con golpe de entrada.
       const shown = words.slice(0, 3);
@@ -1645,6 +1664,7 @@ export default function UploadZone({
     accentColor: batchDefaults.lyricAccentColor,
     catalog: lookVariant.catalog,
   }) : null;
+  const titleFaces = lookTitleFaces(titleLook);
   // Lo que /resolve eligió para ESTA canción viaja con la review (no con el
   // batch: es por canción). Al enviar, si el operador dejó variante/género
   // en automático, se manda ese número/género → el render es el preview.
@@ -4283,9 +4303,9 @@ export default function UploadZone({
               artist={titlePreviewArtist}
               song={titlePreviewSong}
               font={batchDefaults.font || ""}
-              lookArtistFont={lookVariant.resolved?.legacy ? null : (titleLook?.preview.keyFont || titleLook?.font)}
-              lookSongFont={titleLook?.font}
-              lookArtistColor={lookVariant.resolved?.legacy || !titleLook?.preview.keyFont ? undefined : titleLook.preview.accent}
+              lookArtistFont={lookVariant.resolved?.legacy ? null : titleFaces.artist}
+              lookSongFont={lookVariant.resolved?.legacy ? titleLook?.font : titleFaces.song}
+              lookArtistColor={lookVariant.resolved?.legacy || !titleFaces.artistColor ? undefined : titleFaces.artistColor}
               textCase={batchDefaults.textCase || "upper"}
               frameFormat={batchDefaults.frameFormat || "full"}
               template={batchDefaults.titleTemplate || "auto"}

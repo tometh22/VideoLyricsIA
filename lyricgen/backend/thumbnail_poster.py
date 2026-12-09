@@ -50,7 +50,7 @@ SAFE = (0.055, 0.075, 0.945, 0.925)
 FALLBACK_FONT = "Montserrat-ExtraBold.ttf"
 ARTIST_SANS = "Montserrat-Bold.ttf"
 
-LAYOUTS = ("stack", "keyword", "block", "arc", "script")
+LAYOUTS = ("stack", "keyword", "block", "arc", "script", "musica")
 
 
 class PosterUnsupported(Exception):
@@ -224,6 +224,7 @@ class Style:
     stroke: tuple[float, tuple[int, int, int]] | None = None  # px per 100 px of size, colour
     hard_shadow: tuple[float, tuple[int, int, int]] | None = None
     scrim: str = "center"  # "left" | "center" | "none"
+    brush: tuple[str, tuple[int, int, int]] | None = None  # painted stroke: kind, colour
     ref_size: float = 0.0  # biggest row drawn (scales the hard shadow)
     subtitle: str = ""     # "(En Vivo)", "feat. X"… split off the title
 
@@ -239,6 +240,8 @@ def _font_roles(font_file: str) -> tuple[str, ...]:
 
 def layout_for(look: L.Look, title_font_file: str = "") -> str:
     """The poster composition for a resolved look."""
+    if look.layout == L.MUSICA_NUESTRA_LAYOUT:
+        return "musica"
     if look.layout == "arc":
         return "arc"
     if look.layout == "block":
@@ -335,7 +338,19 @@ def style_for(look: L.Look, *, song_font_path: str | None = None,
             and _valid_hex(look.shadow_color)):
         hard_shadow = (look.shadow * 0.9, _rgb(look.shadow_color))
 
-    scrim = "none" if painted else ("left" if layout in ("keyword", "block") else "center")
+    scrim = "none" if painted else ("left" if layout in ("keyword", "block", "musica") else "center")
+    if layout == "musica":
+        # «Música Nuestra»: the title in the display face over a painted
+        # stroke, the artist small and tracked in the body face.
+        import lyric_musica_nuestra as MN
+        display = _path(look.key_font) if look.key_font else title_font
+        brush_hex = look.line_colors[0] if look.line_colors else (look.accent or look.primary)
+        kind = MN.VARIANTS.get(look.motion, MN.VARIANTS["mn_folklore"]).stroke
+        return Style(layout=layout, title_font=song_font_path or display, key_font=display,
+                     light_font=title_font, artist_font=artist_font_path or L.font_path(look),
+                     ink=ink, accent=accent, artist_color=accent or ink, title_case="upper",
+                     glow=None, neon=False, stroke=None, hard_shadow=None, scrim=scrim,
+                     brush=(kind, _rgb(brush_hex) if _valid_hex(brush_hex) else (ink)))
     return Style(layout=layout, title_font=title_font, key_font=key_font,
                  light_font=light_font, artist_font=artist_font, ink=ink,
                  accent=accent, artist_color=artist_color, title_case=case,
@@ -517,6 +532,40 @@ def _layout_stack(layer, artist, title, st: Style, song_lines):
     if not rows:
         return
     _draw_stack(layer, rows, align="center", x=W / 2, cy=H * 0.5, stroke=st.stroke, st=st)
+
+
+def _layout_musica(layer, artist, title, st: Style, song_lines):
+    """«Música Nuestra»: artist small and tracked, the title big and left
+    aligned over a painted stroke — the right of the frame stays free for
+    the scene (guitar, church, lantern)."""
+    import lyric_musica_nuestra as MN
+    tf = st.title_font
+    n = _norm(tf)
+    x0 = 0.075 * W
+    size, lines = wrap_fit(title, tf, max_w=0.62 * W, max_h=0.50 * H,
+                           max_size=250 * n, max_lines=3, line_h=1.04,
+                           forced=song_lines)
+    a_max = max(38.0, min(64.0, size * 0.30))
+    rows = _artist_rows(artist, st, max_w=0.60 * W, max_size=a_max, min_size=26, track=0.18)
+    if rows:
+        rows[-1].gap_after = max(size * 0.20, 30)
+    rows += _sub_rows(st, max_w=0.60 * W, max_size=a_max * 0.8, gap=a_max * 0.5)
+    title_rows = [Row([(ln, st.ink)], tf, size, gap_after=size * 0.13) for ln in lines]
+    rows += title_rows
+    if not title_rows:
+        return
+    rows[-1].gap_after = 0
+    cy = H * 0.56
+    _draw_stack(layer, rows, align="left", x=x0, cy=cy, stroke=st.stroke, st=st)
+    if st.brush:
+        kind, color = st.brush
+        bottom = cy + _stack_height(rows) / 2
+        widest = max(_row_width(r) for r in title_rows)
+        h = size * (0.13 if kind == "brush" else 0.085)
+        y = bottom + size * 0.20 + h
+        d = ImageDraw.Draw(layer)
+        for poly in MN.stroke_points(widest * 0.78, h, kind, 3):
+            d.polygon([(x0 + px, y + py) for px, py in poly], fill=color + (255,))
 
 
 def _layout_script(layer, artist, title, st: Style, song_lines):
@@ -790,7 +839,7 @@ def text_layer(look: L.Look, *, artist: str, title: str,
     if layout == "arc" and not _layout_arc(layer, artist, title, st, song_lines):
         layout = "stack"
     {"stack": _layout_stack, "script": _layout_script, "keyword": _layout_keyword,
-     "block": _layout_block}.get(layout, lambda *a: None)(
+     "block": _layout_block, "musica": _layout_musica}.get(layout, lambda *a: None)(
         layer, artist, title, st, song_lines)
     return _fit_into_safe(layer), st, layout
 
