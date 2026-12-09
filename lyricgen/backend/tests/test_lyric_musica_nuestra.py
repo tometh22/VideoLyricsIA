@@ -1,0 +1,169 @@
+"""«Música Nuestra»: four genre looks in the three faces UMG approved."""
+import os
+import re
+
+import pytest
+
+import lyric_looks as L
+import lyric_musica_nuestra as MN
+import lyric_recipes as R
+import thumbnail_poster as TP
+
+LOOKS = R.MUSICA_NUESTRA_LOOKS
+APPROVED = ("Montserrat", "Oswald", "BarlowCondensed")
+LINE = {"text": "Si se calla el cantor, calla la vida", "start": 1.0, "end": 5.0}
+LONG = {"text": " ".join(["aunque te importe poco lo que esté diciendo"] * 3), "start": 1.0, "end": 9.0}
+
+
+def _dialogues(doc):
+    return [ln for ln in doc.splitlines() if ln.startswith("Dialogue:")]
+
+
+def _secs(ts):
+    h, m, s = ts.split(":")
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def test_catalogue_has_one_look_per_genre():
+    assert set(LOOKS) == {k for k, v in L.LOOKS.items() if v.layout == L.MUSICA_NUESTRA_LAYOUT}
+    assert set(LOOKS) == set(MN.VARIANTS)
+    assert all(L.needs_word_timings(k) and not L.owns_background(k) for k in LOOKS)
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
+def test_only_the_approved_faces(look_id):
+    look = L.LOOKS[look_id]
+    for path in L.font_paths(look):
+        assert os.path.basename(path).split("-")[0] in APPROVED
+        assert os.path.exists(path)
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
+@pytest.mark.parametrize("genre", ["", "rock", "pop", "folk", "hiphop"])
+def test_no_recipe_swaps_the_approved_design(look_id, genre):
+    assert R.choose_auto_variant(look_id, genre, "artista|tema") == 0
+    look, info = R.resolve(look_id, genre=genre, variant=0, seed_key="artista|tema")
+    assert look == L.LOOKS[look_id]
+    assert info["variant"] == 0
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
+@pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920)])
+@pytest.mark.parametrize("seg", [LINE, LONG, {"text": "Vivo", "start": 1.0, "end": 1.2}])
+def test_words_stay_in_frame_and_in_their_window(look_id, size, seg):
+    w, h = size
+    doc = L.build_look_ass([seg], L.LOOKS[look_id], width=w, height=h, duration=10.0)
+    words = [d for d in _dialogues(doc) if "\\p1" not in d]
+    assert words
+    for d in words:
+        parts = d.split(",", 9)
+        assert seg["start"] - 0.2 <= _secs(parts[1]) < _secs(parts[2]) <= seg["end"] + 0.011
+    fam = MN._Family(L.LOOKS[look_id], w, h, 1.0)
+    case = None if L.LOOKS[look_id].force_case == "original" else str.upper
+    tokens = (case(seg["text"]) if case else seg["text"]).split()
+    placed, block = fam.layout(tokens, L.pick_keyword(tokens))
+    assert len(placed) == len(tokens)
+    assert block["left"] >= w * 0.04 and block["right"] <= w * 0.96
+    assert block["top"] >= h * 0.05 and block["bottom"] <= h * 0.95
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
+@pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920)])
+def test_a_very_long_line_takes_more_rows_instead_of_turning_tiny(look_id, size):
+    w, h = size
+    fam = MN._Family(L.LOOKS[look_id], w, h, 1.0)
+    tokens = LONG["text"].upper().split()
+    _placed, block = fam.layout(tokens, L.pick_keyword(tokens))
+    assert block["rows"] >= 4
+    assert block["cap"] >= min(w, h) * 0.035         # still readable (131 characters)
+    assert block["bottom"] - block["top"] <= h * 0.62
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
+def test_overlapping_lines_never_share_the_screen(look_id):
+    segs = [{"text": "segunda voz encima", "start": 1.5, "end": 3.5},
+            {"text": "primera línea larga del coro", "start": 0.2, "end": 3.0}]
+    doc = L.build_look_ass(segs, L.LOOKS[look_id], width=1920, height=1080, duration=5.0)
+    words = [d.split(",", 9) for d in _dialogues(doc) if "\\p1" not in d]
+    first = [p for p in words if any(t in p[9].upper() for t in ("PRIMERA", "LARGA", "CORO"))]
+    second = [p for p in words if any(t in p[9].upper() for t in ("SEGUNDA", "ENCIMA"))]
+    assert first and second
+    assert max(_secs(p[2]) for p in first) <= 1.5 + 0.011
+    assert min(_secs(p[1]) for p in second) >= 1.5 - 0.05
+
+
+def test_rows_do_not_end_on_a_connector():
+    fam = MN._Family(L.LOOKS["mn_cuarteto"], 1920, 1080, 1.0)
+    tokens = "AUNQUE TE IMPORTE POCO LO QUE ESTÉ DICIENDO".split()
+    placed, _block = fam.layout(tokens, L.pick_keyword(tokens))
+    rows = {}
+    for wd in placed:
+        rows.setdefault(wd["row"], []).append(tokens[wd["i"]])
+    assert not any(MN._weak_end(r[-1]) for r in list(rows.values())[:-1])
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
+def test_painted_stroke_follows_the_key_word(look_id):
+    look = L.LOOKS[look_id]
+    with_key = L.build_look_ass([LINE], look, width=1920, height=1080, duration=6.0)
+    without = L.build_look_ass([{"text": "y no me ves", "start": 1.0, "end": 3.0}], look,
+                               width=1920, height=1080, duration=6.0)
+    stroke = L._c(look.line_colors[0])
+    assert any(stroke in d and "\\clip" in d for d in _dialogues(with_key))
+    assert not any(stroke in d for d in _dialogues(without))
+
+
+def test_scrim_holds_through_a_phrase_instead_of_pumping():
+    segs = [{"text": "uno dos tres", "start": 1.0, "end": 3.0},
+            {"text": "cuatro cinco seis", "start": 3.3, "end": 5.0},
+            {"text": "siete ocho nueve", "start": 9.0, "end": 11.0}]
+    doc = L.build_look_ass(segs, L.LOOKS["mn_zamba"], width=1920, height=1080, duration=12.0)
+    pools = [d for d in _dialogues(doc) if "\\1c&H000000&" in d and "\\p1" in d]
+    spans = sorted({(d.split(",")[1], d.split(",")[2]) for d in pools})
+    assert len(spans) == 2            # one per phrase, not one per line
+    assert _secs(spans[0][1]) == pytest.approx(5.0, abs=0.02)
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
+def test_title_card_and_poster_use_the_display_face(look_id):
+    look = L.LOOKS[look_id]
+    artist_face, song_face = L.title_faces(look)
+    assert (artist_face, song_face) == (look.font_file, look.key_font or look.font_file)
+    layer, st, layout = TP.text_layer(look, artist="Mercedes Sosa", title="Zamba Para No Morir")
+    assert layout == "musica" and st.brush is not None
+    assert os.path.basename(st.title_font) == song_face
+    assert os.path.basename(st.artist_font) == artist_face
+    assert layer.getchannel("A").getbbox() is not None
+
+
+def test_other_looks_keep_their_title_faces():
+    assert L.title_faces(L.LOOKS["escalera"]) == ("Knewave-Regular.ttf", "Oswald-Bold.ttf")
+    assert L.title_faces(L.LOOKS["cine"]) == ("Marcellus-Regular.ttf", "Marcellus-Regular.ttf")
+
+
+def test_title_card_paints_the_artist_in_the_accent():
+    import ass_render as A
+    look = L.LOOKS["mn_folklore"]
+    artist_face, song_face = L.title_faces(look)
+    artist_family = A.font_family(os.path.join(L._FONTS_DIR, artist_face))[0]
+    song_family = A.font_family(os.path.join(L._FONTS_DIR, song_face))[0]
+    lines = A.title_card_lines(
+        "Horacio Guarany", "Si Se Calla El Cantor", 6.0, width=1920, height=1080, text_scale=1.0,
+        lyric_font_family=song_family, artist_font_family=artist_family,
+        lyric_font_path=os.path.join(L._FONTS_DIR, song_face),
+        artist_font_path=os.path.join(L._FONTS_DIR, artist_face), poster=True, compact=True)
+    doc = L.build_look_ass([LINE | {"start": 6.0, "end": 9.0}], look, width=1920, height=1080,
+                           duration=10.0, title_lines=lines)
+    title = [d for d in _dialogues(doc) if d.startswith("Dialogue: 6,")]
+    accent = L._c(look.accent)[4:]          # BBGGRR& tail, whatever the alpha prefix
+    artist = [d for d in title if "GUARANY" in d.upper()]
+    song = [d for d in title if "CANTOR" in d.upper()]
+    assert artist and song
+    assert all(accent in d and f"\\fn{artist_family}" in d for d in artist)
+    assert all(accent not in d and f"\\fn{song_family}" in d for d in song)
+
+
+def test_stroke_drawing_is_valid_ass():
+    for kind in ("brush", "arc"):
+        path = MN.stroke_path(400, 30, kind, 2)
+        assert re.fullmatch(r"(m -?[\d.]+ -?[\d.]+ l( -?[\d.]+ -?[\d.]+)+ ?)+", path + " ")

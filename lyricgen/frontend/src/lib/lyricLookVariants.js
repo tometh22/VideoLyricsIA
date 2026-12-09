@@ -76,6 +76,7 @@ export const STATIC_LOOK_CATALOG = {
   fonts: [
     font("anton", "Anton", 400, ["heavy", "urban"]),
     font("audiowide", "Audiowide", 400, ["urban", "pop"]),
+    font("barlow-condensed", "Barlow Condensed", 800, []),
     font("bebas-neue", "Bebas Neue", 400, ["heavy", "urban"]),
     { ...font("big-shoulders", "Big Shoulders Display", 900, ["heavy", "urban", "pop"]), label: "Big Shoulders" },
     { ...font("big-shoulders-light", "Big Shoulders Display", 300, ["urban", "heavy"]), label: "Big Shoulders Light" },
@@ -110,9 +111,9 @@ export const STATIC_LOOK_CATALOG = {
   ],
   recommended: {
     heavy: ["golpe", "recorte", "diptico", "cinetico", "pincel", "bloque", "neon", "cine", "duotono", "perspectiva", "escalera", "una_por_una", "cosmico"],
-    pop: ["diario", "nube", "cinetico", "pop70", "chat", "cuaderno", "y2k", "degrade", "duotono", "neon"],
+    pop: ["diario", "nube", "cinetico", "pop70", "chat", "cuaderno", "y2k", "degrade", "duotono", "neon", "mn_cumbia", "mn_cuarteto"],
     urban: ["bloque", "neon", "cinetico", "una_por_una", "escalera", "y2k", "perspectiva", "cosmico", "arco", "duotono"],
-    soft: ["puntada", "diario", "cine", "ventana", "romantico", "pelicula", "cuaderno", "arco", "degrade", "cosmico", "chat"],
+    soft: ["puntada", "diario", "cine", "ventana", "romantico", "pelicula", "cuaderno", "arco", "degrade", "cosmico", "chat", "mn_folklore", "mn_zamba"],
   },
 };
 

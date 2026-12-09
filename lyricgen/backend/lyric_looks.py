@@ -330,6 +330,61 @@ LOOKS.update({
 })
 
 
+# «Música Nuestra» (UMG Argentina, MusicaNuestra channel): one family in the
+# three faces the client approved (Montserrat, Oswald Bold, Barlow Condensed),
+# a variant per genre. Composition and motion live in lyric_musica_nuestra.
+MUSICA_NUESTRA_LAYOUT = "musica"
+LOOKS.update({
+    "mn_folklore": Look(
+        id="mn_folklore", font_file="Oswald-Bold.ttf",
+        key_font="BarlowCondensed-ExtraBoldItalic.ttf",
+        layout="musica", motion="mn_folklore",
+        primary="#F6EAD2", accent="#F6B93B", line_colors=("#D9562F",),
+        outline=3, outline_color="#2A1408", glow=4, shadow=2, shadow_alpha=0x70,
+        key_scale=1.22,
+        grade=("eq=contrast=1.08:saturation=1.05:brightness=-0.08,"
+               "colorbalance=rs=0.06:bs=-0.06:rm=0.05:bm=-0.05"),
+        bg_hint="arid mountains of northwest Argentina at golden hour, terracotta "
+                "and ochre tones, cardon cacti, a calm area in the centre for text",
+    ),
+    "mn_zamba": Look(
+        id="mn_zamba", font_file="Montserrat-Bold.ttf",
+        key_font="BarlowCondensed-ExtraBoldItalic.ttf",
+        layout="musica", motion="mn_zamba", force_case="original",
+        primary="#FFF4EE", accent="#F8B7C8", line_colors=("#F08FA9",),
+        outline=3, outline_color="#2B1326", glow=5, shadow=2, shadow_alpha=0x80,
+        key_scale=1.55,
+        grade=("eq=contrast=1.0:saturation=0.95:brightness=-0.07,"
+               "colorbalance=rs=0.05:bs=0.05:rm=0.06:gm=-0.03:bm=0.05"),
+        bg_hint="dusty pink and mauve sunset over valleys and soft mountains, an old "
+                "adobe house or a lone tree, gentle romantic light, calm centre",
+    ),
+    "mn_cumbia": Look(
+        id="mn_cumbia", font_file="BarlowCondensed-ExtraBoldItalic.ttf",
+        layout="musica", motion="mn_cumbia", beat_sync=True,
+        primary="#FFFFFF", accent="#FF5C93", line_colors=("#54D2FF",),
+        outline=3, outline_color="#070B24", glow=4, shadow=3, shadow_alpha=0x60,
+        key_scale=1.25,
+        grade=("eq=contrast=1.10:saturation=1.10:brightness=-0.10,"
+               "colorbalance=bs=0.10:rs=-0.04:bm=0.06"),
+        bg_hint="neighbourhood street at night, warm street lantern, deep navy and "
+                "red walls, wet cobblestones, calm dark centre",
+    ),
+    "mn_cuarteto": Look(
+        id="mn_cuarteto", font_file="Montserrat-ExtraBold.ttf",
+        key_font="BarlowCondensed-ExtraBoldItalic.ttf",
+        layout="musica", motion="mn_cuarteto", beat_sync=True,
+        primary="#FFFFFF", accent="#FFC738", line_colors=("#E8413C",),
+        outline=3, outline_color="#06102E", glow=4, shadow=3, shadow_alpha=0x60,
+        key_scale=1.45,
+        grade=("eq=contrast=1.12:saturation=1.05:brightness=-0.09,"
+               "colorbalance=bs=0.08:rh=0.05:bh=-0.06"),
+        bg_hint="colonial churches and domes lit in warm gold against a deep blue "
+                "evening sky, calm centre",
+    ),
+})
+
+
 # --- Genre skins -------------------------------------------------------------
 # A look keeps its motion and composition, but its typography, palette,
 # decorations and background treatment adapt to the song: the same Cinético
@@ -403,7 +458,7 @@ def get_look(look_id: str | None) -> Look | None:
     return LOOKS.get((look_id or "").strip().lower())
 
 
-WORD_TIMED_LAYOUTS = ("build", "kinetic", "block", "arc") + EDITORIAL_LAYOUTS
+WORD_TIMED_LAYOUTS = ("build", "kinetic", "block", "arc", "musica") + EDITORIAL_LAYOUTS
 
 
 def needs_word_timings(look_id: str | None) -> bool:
@@ -422,6 +477,18 @@ def owns_background(look_id: str | None) -> bool:
 
 def font_path(look: Look) -> str:
     return os.path.join(_FONTS_DIR, look.font_file)
+
+
+def title_faces(look: Look) -> tuple[str, str]:
+    """(artist font file, song font file) of the look's title card and
+    thumbnail. A look titles the song in its lyric face and gives the artist
+    its display face; «Música Nuestra» does the opposite — the song is the
+    big italic display line, the artist a small tracked line in the body
+    face."""
+    display = look.key_font or look.font_file
+    if look.layout == MUSICA_NUESTRA_LAYOUT:
+        return look.font_file, display
+    return display, look.font_file
 
 
 def font_paths(look: Look) -> list[str]:
@@ -2235,6 +2302,13 @@ def build_look_ass(
                                    duration=duration, font_scale=user_scale))
         lines = []
 
+    if look.layout == MUSICA_NUESTRA_LAYOUT:
+        from lyric_musica_nuestra import build_events as _musica_events
+        events.extend(_musica_events(look, lines, width=width, height=height,
+                                     duration=duration, font_scale=user_scale,
+                                     beats=beats or []))
+        lines = []
+
     if look.background == "gradient":
         events.extend(_gradient_events(look, width, height, duration))
 
@@ -2398,7 +2472,11 @@ def build_look_ass(
             # colour, so the title's white fallback must travel as an inline
             # override (otherwise Chat renders almost black on the photo).
             upd = {"bold": False, "color": tl.color or ("#FFFFFF" if dark else look.primary)}
-            if key_family_t and tl.font_name == key_family_t and accent_t:
+            # The accent goes on the ARTIST line: the display face in most
+            # looks, the body face in «Música Nuestra» (see title_faces).
+            accent_family = (family if look.layout == MUSICA_NUESTRA_LAYOUT
+                             else key_family_t)
+            if key_family_t and tl.font_name == accent_family and accent_t:
                 upd["color"] = accent_t
             styled.append(dataclasses.replace(tl, **upd))
         title_lines = styled

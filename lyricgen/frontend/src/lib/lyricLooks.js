@@ -22,6 +22,7 @@ export const LYRIC_LOOK_CODES = [
   "cinetico", "neon", "chat", "cuaderno", "bloque", "arco", "perspectiva", "escalera", "una_por_una", "ventana",
   "duotono", "romantico", "degrade", "y2k",
   "golpe", "recorte", "diptico", "diario", "nube", "puntada",
+  "mn_folklore", "mn_zamba", "mn_cumbia", "mn_cuarteto",
 ];
 
 /** Campos del wizard que un look define (y que el render ignora con look). */
@@ -528,6 +529,108 @@ const LOOKS = [
     "forceCase": "lower"
   }
 },
+  // «Música Nuestra» (UMG Argentina): una familia en Montserrat, Oswald y
+  // Barlow Condensed, una variante por género. Espejo de
+  // backend/lyric_musica_nuestra.py.
+  {
+    code: "mn_folklore",
+    font: { css: "'Oswald', sans-serif", weight: 700 },
+    preview: {
+      layout: "musica",
+      motion: "mn_folklore",
+      keyFont: { css: "'Barlow Condensed', sans-serif", weight: 800 },
+      color: "#F6EAD2",
+      accent: "#F6B93B",
+      strokeColor: "#D9562F",
+      strokeKind: "brush",
+      enter: "rise",
+      exit: "lift",
+      // Alto de mayúscula del cuerpo como fracción del lado corto (backend
+      // lyric_musica_nuestra.VARIANTS) y la clave relativa a él.
+      capShare: 0.112,
+      keyScale: 1.22,
+      fontScale: 1,
+      textShadow: "0 0 0.5cqw rgba(0,0,0,.55), 0 0.12cqw 0.25cqw rgba(0,0,0,.6)",
+      stroke: "0px",
+      scrim: true,
+      thumbBg: "linear-gradient(180deg,#3E6FA8 0%,#B8683F 46%,#7A3B22 72%,#2E1A10 100%)",
+    },
+  },
+  {
+    code: "mn_zamba",
+    font: { css: "'Montserrat', sans-serif", weight: 700 },
+    preview: {
+      layout: "musica",
+      motion: "mn_zamba",
+      keyFont: { css: "'Barlow Condensed', sans-serif", weight: 800 },
+      color: "#FFF4EE",
+      accent: "#F8B7C8",
+      strokeColor: "#F08FA9",
+      strokeKind: "arc",
+      forceCase: "original",
+      enter: "sway",
+      exit: "mist",
+      // Alto de mayúscula del cuerpo como fracción del lado corto (backend
+      // lyric_musica_nuestra.VARIANTS) y la clave relativa a él.
+      capShare: 0.098,
+      keyScale: 1.55,
+      fontScale: 1,
+      textShadow: "0 0 0.5cqw rgba(0,0,0,.55), 0 0.12cqw 0.25cqw rgba(0,0,0,.6)",
+      stroke: "0px",
+      scrim: true,
+      thumbBg: "linear-gradient(180deg,#8E7BA8 0%,#D99AA8 42%,#5B3A5E 70%,#1E1426 100%)",
+    },
+  },
+  {
+    code: "mn_cumbia",
+    font: { css: "'Barlow Condensed', sans-serif", weight: 800 },
+    beatSync: true,
+    preview: {
+      layout: "musica",
+      motion: "mn_cumbia",
+      color: "#FFFFFF",
+      accent: "#FF5C93",
+      strokeColor: "#54D2FF",
+      strokeKind: "brush",
+      tilt: 3,
+      enter: "pop",
+      exit: "slide",
+      // Alto de mayúscula del cuerpo como fracción del lado corto (backend
+      // lyric_musica_nuestra.VARIANTS) y la clave relativa a él.
+      capShare: 0.116,
+      keyScale: 1.25,
+      fontScale: 1,
+      textShadow: "0 0 0.5cqw rgba(0,0,0,.55), 0 0.12cqw 0.25cqw rgba(0,0,0,.6)",
+      stroke: "0px",
+      scrim: true,
+      thumbBg: "radial-gradient(120% 100% at 30% 30%,#7A2436 0%,#1B2452 55%,#070B24 100%)",
+    },
+  },
+  {
+    code: "mn_cuarteto",
+    font: { css: "'Montserrat', sans-serif", weight: 800 },
+    beatSync: true,
+    preview: {
+      layout: "musica",
+      motion: "mn_cuarteto",
+      keyFont: { css: "'Barlow Condensed', sans-serif", weight: 800 },
+      color: "#FFFFFF",
+      accent: "#FFC738",
+      strokeColor: "#E8413C",
+      strokeKind: "brush",
+      enter: "slam",
+      exit: "punch",
+      // Alto de mayúscula del cuerpo como fracción del lado corto (backend
+      // lyric_musica_nuestra.VARIANTS) y la clave relativa a él.
+      capShare: 0.098,
+      keyScale: 1.45,
+      fontScale: 1,
+      textShadow: "0 0 0.5cqw rgba(0,0,0,.55), 0 0.12cqw 0.25cqw rgba(0,0,0,.6)",
+      stroke: "0px",
+      scrim: true,
+      thumbBg: "radial-gradient(120% 100% at 50% 70%,#C98A1E 0%,#14265C 55%,#06102E 100%)",
+    },
+  },
 ];
 
 const BY_CODE = Object.fromEntries(LOOKS.map((l) => [l.code, l]));
@@ -551,6 +654,23 @@ export function getLyricLook(value) {
 export function lookOwnsBackground(value) {
   const look = getLyricLook(value);
   return !!(look && look.ownsBackground);
+}
+
+/**
+ * Fuentes y color de la placa de título de un look (espejo de backend
+ * lyric_looks.title_faces): la canción va en la fuente de la letra y el
+ * artista en la destacada, con el acento. «Música Nuestra» lo invierte: la
+ * canción es la línea grande en la destacada y el artista va en la del
+ * cuerpo. `artistColor` es null cuando el look no tiene destacada propia.
+ */
+export function lookTitleFaces(look) {
+  if (!look || !look.preview) return { artist: null, song: null, artistColor: null };
+  const key = look.preview.keyFont || null;
+  const accent = key ? look.preview.accent || null : null;
+  if (look.preview.layout === "musica") {
+    return { artist: look.font, song: key || look.font, artistColor: accent };
+  }
+  return { artist: key || look.font, song: look.font, artistColor: accent };
 }
 
 /** ¿El look sigue los beats de la canción (backend beat_sync)? */
@@ -592,6 +712,10 @@ export const LYRIC_LOOK_LABELS = (t) => ({
   diario: t("upload.look_diario") || "Diario",
   nube: t("upload.look_nube") || "Nube",
   puntada: t("upload.look_puntada") || "Puntada",
+  mn_folklore: t("upload.look_mn_folklore") || "Música Nuestra · Folklore",
+  mn_zamba: t("upload.look_mn_zamba") || "Música Nuestra · Zamba",
+  mn_cumbia: t("upload.look_mn_cumbia") || "Música Nuestra · Cumbia",
+  mn_cuarteto: t("upload.look_mn_cuarteto") || "Música Nuestra · Cuarteto",
 });
 
 const LYRIC_LOOK_DESCS = (t) => ({
@@ -621,6 +745,10 @@ const LYRIC_LOOK_DESCS = (t) => ({
   diario: t("upload.look_diario_desc") || "Stickers manuscritos y corazones que aparecen con el canto.",
   nube: t("upload.look_nube_desc") || "Letras de malvavisco con rebote y nubes suaves en los bordes.",
   puntada: t("upload.look_puntada_desc") || "Letras bordadas con interlineado compacto y flores sobre el video.",
+  mn_folklore: t("upload.look_mn_folklore_desc") || "Oswald crema que sube palabra por palabra, la clave en dorado sobre un trazo terracota.",
+  mn_zamba: t("upload.look_mn_zamba_desc") || "Montserrat en minúsculas que entra con un vaivén, la clave en rosa sobre un arco fino.",
+  mn_cumbia: t("upload.look_mn_cumbia_desc") || "Barlow itálica inclinada que rebota al ritmo, la clave en rosa sobre un trazo celeste.",
+  mn_cuarteto: t("upload.look_mn_cuarteto_desc") || "Montserrat que golpea de izquierda y derecha, la clave en dorado sobre un trazo rojo.",
 });
 
 /** Opciones listas para pickers: [{ code, label, desc, font, preview }]. */

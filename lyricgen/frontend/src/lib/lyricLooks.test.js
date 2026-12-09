@@ -14,6 +14,7 @@ import {
   lyricColorForSubmit,
   lookLockedNote,
   lookOwnsBackground,
+  lookTitleFaces,
   isFunctionWord,
   kineticRows,
   blockRows,
@@ -29,6 +30,7 @@ describe("catálogo", () => {
       "cinetico", "neon", "chat", "cuaderno", "bloque", "arco", "perspectiva", "escalera", "una_por_una", "ventana",
       "duotono", "romantico", "degrade", "y2k",
       "golpe", "recorte", "diptico", "diario", "nube", "puntada",
+      "mn_folklore", "mn_zamba", "mn_cumbia", "mn_cuarteto",
     ]);
     expect(lyricLookOptions(tNull).map((o) => o.code)).toEqual(LYRIC_LOOK_CODES);
   });
@@ -40,7 +42,7 @@ describe("catálogo", () => {
       if (!o.code) continue;
       expect(o.font.css, o.code).toMatch(/'/);
       expect(o.preview.color, o.code).toMatch(/^#[0-9A-F]{6}$/i);
-      expect(["line", "keyword", "build", "kinetic", "neon", "chat", "block", "arc", "floor", "golpe", "recorte", "diptico", "diario", "nube", "puntada"]).toContain(o.preview.layout);
+      expect(["line", "keyword", "build", "kinetic", "neon", "chat", "block", "arc", "floor", "golpe", "recorte", "diptico", "diario", "nube", "puntada", "musica"]).toContain(o.preview.layout);
       expect(o.preview.thumbBg, o.code).toBeTruthy();
     }
   });
@@ -84,7 +86,7 @@ describe("catálogo", () => {
 
   it("neón, chat, cuaderno y romántico conservan el case original de la letra", () => {
     const keep = lyricLookOptions(tNull).filter((o) => o.preview?.forceCase === "original").map((o) => o.code);
-    expect(keep).toEqual(["neon", "chat", "cuaderno", "romantico"]);
+    expect(keep).toEqual(["neon", "chat", "cuaderno", "romantico", "mn_zamba"]);
   });
 
   it("las descripciones de Cinético y Degradé avisan que no usan el fondo", () => {
@@ -113,6 +115,45 @@ describe("catálogo", () => {
     const t = (k) => (k === "upload.look_cine" ? "Cinema" : null);
     expect(lyricLookLabel(t, "cine")).toBe("Cinema");
     expect(lyricLookLabel(tNull, "")).toBe("Sin look");
+  });
+});
+
+describe("«Música Nuestra»", () => {
+  const MN = ["mn_folklore", "mn_zamba", "mn_cumbia", "mn_cuarteto"];
+
+  it("sólo usa Montserrat, Oswald y Barlow Condensed, con los colores del backend", () => {
+    for (const code of MN) {
+      const look = getLyricLook(code);
+      expect(look.preview.layout).toBe("musica");
+      for (const face of [look.font, look.preview.keyFont].filter(Boolean)) {
+        expect(face.css, code).toMatch(/'(Montserrat|Oswald|Barlow Condensed)'/);
+      }
+    }
+    const p = (code) => getLyricLook(code).preview;
+    expect([p("mn_folklore").color, p("mn_folklore").accent, p("mn_folklore").strokeColor]).toEqual(["#F6EAD2", "#F6B93B", "#D9562F"]);
+    expect([p("mn_zamba").color, p("mn_zamba").accent, p("mn_zamba").strokeColor]).toEqual(["#FFF4EE", "#F8B7C8", "#F08FA9"]);
+    expect([p("mn_cumbia").color, p("mn_cumbia").accent, p("mn_cumbia").strokeColor]).toEqual(["#FFFFFF", "#FF5C93", "#54D2FF"]);
+    expect([p("mn_cuarteto").color, p("mn_cuarteto").accent, p("mn_cuarteto").strokeColor]).toEqual(["#FFFFFF", "#FFC738", "#E8413C"]);
+    expect(MN.map((c) => [p(c).capShare, p(c).keyScale])).toEqual([[0.112, 1.22], [0.098, 1.55], [0.116, 1.25], [0.098, 1.45]]);
+    expect(MN.filter((c) => getLyricLook(c).beatSync)).toEqual(["mn_cumbia", "mn_cuarteto"]);
+    expect(MN.some((c) => lookOwnsBackground(c))).toBe(false);
+  });
+
+  it("la placa pone la canción en la destacada y el artista en la del cuerpo", () => {
+    const folk = lookTitleFaces(getLyricLook("mn_folklore"));
+    expect(folk.song.css).toContain("Barlow Condensed");
+    expect(folk.artist.css).toContain("Oswald");
+    expect(folk.artistColor).toBe("#F6B93B");
+    // Cumbia no tiene destacada propia: todo en su fuente, sin acento.
+    const cumbia = lookTitleFaces(getLyricLook("mn_cumbia"));
+    expect(cumbia.song).toBe(cumbia.artist);
+    expect(cumbia.artistColor).toBeNull();
+    // Los demás looks siguen igual: artista en la destacada, canción en la de la letra.
+    const esc = lookTitleFaces(getLyricLook("escalera"));
+    expect(esc.artist.css).toContain("Knewave");
+    expect(esc.song.css).toContain("Oswald");
+    expect(esc.artistColor).toBe("#77ED59");
+    expect(lookTitleFaces(null)).toEqual({ artist: null, song: null, artistColor: null });
   });
 });
 

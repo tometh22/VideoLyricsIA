@@ -203,8 +203,11 @@ def test_new_looks_keep_their_real_title_fonts_and_palette(tmp_path, monkeypatch
                                 bg_source=str(bg), song_title='Me Gustas Mucho',
                                 lyric_look=look_id, lyric_look_opts=opts)
     doc = captured['doc']
-    artist_family = ass.font_family(os.path.join(pipeline._FONTS_DIR, look.key_font or look.font_file))[0]
-    song_family = ass.font_family(looks.font_path(look))[0]
+    # Which face titles the song and which the artist is the look's call
+    # («Música Nuestra» puts the song in its display face).
+    artist_face, song_face = looks.title_faces(look)
+    artist_family = ass.font_family(os.path.join(pipeline._FONTS_DIR, artist_face))[0]
+    song_family = ass.font_family(os.path.join(pipeline._FONTS_DIR, song_face))[0]
     artist = next(row for row in doc.splitlines() if row.startswith('Dialogue:') and 'VIEJAS LOCAS' in row)
     song = next(row for row in doc.splitlines() if row.startswith('Dialogue:') and 'Me Gustas Mucho' in row)
     assert f'\\fn{artist_family}' in artist
