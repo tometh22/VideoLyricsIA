@@ -4,6 +4,7 @@ from __future__ import annotations
 
 PRODUCT_CATEGORIES = frozenset({
     "artists_art", "hits_lyrics", "hits_art", "rock_lyrics", "rock_art",
+    "musica_lyrics",
 })
 
 
@@ -22,4 +23,6 @@ def product_category(kind: str, channel: str | None) -> str | None:
             return "hits_lyrics"
         if channel == "cancionerorock":
             return "rock_lyrics"
+        if channel == "musicanuestra":
+            return "musica_lyrics"
     return None

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.230] - 2026-12-10
+
+### Added
+- Canal «MúsicaNuestra» para campañas de lyric videos: se elige al crear la campaña o desde su configuración, y sus entregas se publican en el portal de UMG Argentina con la categoría «MúsicaNuestra Lyrics», en su propia pestaña. Volver a publicar una entrega ya enviada le asigna la categoría del canal de su campaña.
+
 ## [1.1.229] - 2026-12-09
 
 ### Added
