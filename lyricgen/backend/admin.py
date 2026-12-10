@@ -2247,7 +2247,7 @@ def admin_change_requests(
         work_db = SessionLocal()
         try:
             from sqlalchemy import or_
-            lyric_products = ("hits_lyrics", "rock_lyrics")
+            lyric_products = ("hits_lyrics", "rock_lyrics", "musica_lyrics")
             lyric_product_filter = or_(
                 Delivery.product_category.is_(None),
                 Delivery.product_category.in_(lyric_products),
