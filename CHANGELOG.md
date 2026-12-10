@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.231] - 2026-12-10
+
+### Fixed
+- La configuración del portal de UMG en el repo apuntaba a la API anterior, que ya no responde; ahora reescribe a la API de producción vigente, igual que el portal publicado.
+- El template del portal vuelve a coincidir con lo publicado: recupera el aviso de «corrección sin publicar» que ya estaba en producción y conserva la pestaña «MúsicaNuestra Lyrics». El build de esta versión es idéntico, byte a byte, a la página en vivo.
+
 ## [1.1.230] - 2026-12-10
 
 ### Added
