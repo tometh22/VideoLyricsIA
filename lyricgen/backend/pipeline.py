@@ -2500,6 +2500,11 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
                     _normalize_movement_style(movement_style) in {"estatico", "foto-estatica", "foto-parallax"}
                 ),
                 preserve_approved_timing=preserve_approved_timing,
+                quality_gate_context={
+                    "job_id": job_id,
+                    "tenant_id": _tenant_id,
+                    "delivery_profile": delivery_profile,
+                },
             )
             # Cinemascope opt-in: letterbox the finished YouTube master. Skipped
             # for UMG (that path returns a ProRes .mov — re-encoding it as h264
@@ -18971,6 +18976,62 @@ def _recover_words_from_editor_original(job_id: str, segments: list[dict]) -> li
     return karaoke_align.recover_words_from_reference(segments, reference)
 
 
+def _shadow_visual_preflight(
+    ass_text: str,
+    ass_path: str,
+    segments: list[dict],
+    look,
+    *,
+    width: int,
+    height: int,
+    font_path: str,
+    animation: str,
+    text_case: str,
+    context: dict | None,
+) -> None:
+    """Gate B in shadow. A failure here must not change the render."""
+    import json
+    try:
+        from visual_preflight import run_visual_preflight
+        report = run_visual_preflight(
+            ass_text, segments, look=look, width=width, height=height,
+            font_path=font_path, animation=animation,
+            case_fn=lambda t: _apply_case(t, text_case),
+            context=context or {},
+        )
+        sidecar = os.path.join(os.path.dirname(ass_path), "quality_gate_b.json")
+        with open(sidecar, "w", encoding="utf-8") as fh:
+            json.dump(report, fh, ensure_ascii=False)
+        # Log the state verbatim. ERROR and NOT_EVALUATED are not passes.
+        logger.info(
+            "[GATE-B] shadow state=%s findings=%s",
+            report.get("state"), len(report.get("findings") or []),
+        )
+    except Exception as exc:
+        logger.warning("[GATE-B] shadow preflight failed: %s", exc)
+        try:
+            import json as _json
+            from quality_gate_v1 import asset_hash, finding, report as gate_report
+            digest = asset_hash(ass_text or "")
+            broken = gate_report([finding(
+                category="visual_preflight", reason_code="detector_error",
+                state="ERROR", detector_version="B@1",
+                evidence={"error_type": type(exc).__name__},
+                job_id=(context or {}).get("job_id") or "",
+                delivery_id=(context or {}).get("delivery_id"),
+                asset_hash_value=digest,
+                recommended_action="rerun visual preflight",
+            )], job_id=(context or {}).get("job_id") or "",
+               delivery_id=(context or {}).get("delivery_id"),
+               asset_hash_value=digest)
+            sidecar = os.path.join(os.path.dirname(ass_path), "quality_gate_b.json")
+            with open(sidecar, "w", encoding="utf-8") as fh:
+                _json.dump(broken, fh, ensure_ascii=False)
+            logger.info("[GATE-B] shadow state=%s findings=%s", broken.get("state"), 1)
+        except Exception:
+            logger.warning("[GATE-B] shadow error report was not written")
+
+
 def _render_lyrics_ass(
     bg_video_path: str,
     mp3_path: str,
@@ -19023,6 +19084,9 @@ def _render_lyrics_ass(
     # y no se quema ningún subtítulo — solo el fondo (compuesto del cover) +
     # audio + overlay de efecto opcional. Default True = camino con letra.
     render_text: bool = True,
+    # Gate B context (job, tenant, country, campaign). Shadow only: the
+    # preflight never changes the ASS and never fails this render.
+    quality_gate_context: dict | None = None,
 ) -> str:
     """Fast lyric render: burn the lyrics with libass in a single ffmpeg
     pass over the (ffmpeg-looped) background — no moviepy frame loop.
@@ -19161,6 +19225,13 @@ def _render_lyrics_ass(
         ass_path = os.path.join(job_dir, "lyrics.ass")
         with open(ass_path, "w", encoding="utf-8") as f:
             f.write(ass_doc)
+        # Visual preflight (Gate B) reads the ASS before FFmpeg. Shadow only.
+        _shadow_visual_preflight(
+            ass_doc, ass_path, segments, look,
+            width=spec.width, height=spec.height, font_path=font_path,
+            animation=lyrics_animation, text_case=text_case,
+            context=quality_gate_context,
+        )
 
     # 4) Single ffmpeg pass: burn ASS + mux audio. We run with cwd=job_dir
     #    so the subtitles file is referenced by basename (avoids the
@@ -19373,6 +19444,9 @@ def generate_lyric_video(
     # supplied line start/end values byte-for-byte (apart from dropping blank
     # text rows, which cannot produce a subtitle).
     preserve_approved_timing: bool = False,
+    # Forwarded to the libass path. Empty context still runs Gate B; the
+    # preference detector then reports NOT_EVALUATED instead of a false pass.
+    quality_gate_context: dict | None = None,
 ) -> tuple[str, str, str | None]:
     """Generate a lyric video. Returns (video_path, font, bg_source).
 
@@ -19535,6 +19609,7 @@ def generate_lyric_video(
                 title_artist_font=title_artist_font, title_song_font=title_song_font,
                 title_song_break=title_song_break,
                 bg_prelooped=bg_prelooped,
+                quality_gate_context=quality_gate_context,
             )
             logger.info("[ASS] render: %.1fs (engine=ass)", _time.monotonic() - _t0)
             audio.close()
@@ -22438,6 +22513,11 @@ def run_edit_pipeline(
             # Every edit render consumes a persisted operator snapshot. Never
             # reinterpret its approved/manual line boundaries at display time.
             preserve_approved_timing=True,
+            quality_gate_context={
+                "job_id": job_id,
+                "tenant_id": (_edit_safety_policy or {}).get("tenant_id") or "",
+                "delivery_profile": delivery_profile,
+            },
         )
         # Cinemascope opt-in — mirror run_pipeline. YouTube master only.
         if _video_out and not wants_umg:
