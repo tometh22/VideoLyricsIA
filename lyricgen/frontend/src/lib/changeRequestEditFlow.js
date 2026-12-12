@@ -87,6 +87,7 @@ const QUALITY_GATE_LABELS = {
   stability_not_sampled: "No hubo cuadros suficientes para la estabilidad",
   text_not_confirmed: "No se confirmó el momento en que aparece la letra",
   timing_not_sampled: "No se muestreó el tiempo de aparición",
+  visual_not_sampled: "No se muestreó el cuadro de esta línea",
   ink_mask_unreliable: "La máscara de texto no es confiable",
   invalid_segment: "El segmento aprobado no tiene tiempos válidos",
   flagged_window_without_line: "La ventana marcada no tiene una línea aprobada",

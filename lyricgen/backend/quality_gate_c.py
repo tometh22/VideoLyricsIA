@@ -587,7 +587,9 @@ def evaluate_observations(
             ))
             continue
         observations_for_line = by_line.get(line["index"], [])
-        visual, timing = _evaluate_line(line, observations_for_line, ctx=ctx, thresholds=limits)
+        visual, timing = _evaluate_line(
+            line, observations_for_line, lines, ctx=ctx, thresholds=limits,
+        )
         findings.extend(visual)
         findings.extend(timing)
 
@@ -681,6 +683,14 @@ def _geometry_findings(
                 warn_contrast.append(payload)
 
     findings: list[dict[str, Any]] = []
+    if not relevant:
+        # A line the frame cap never visited must not be certified as a pass.
+        return [make_finding(
+            state="NOT_EVALUATED", reason_code="visual_not_sampled", category="visual",
+            detector_version=DETECTOR_VIS, start_ms=start_ms, end_ms=end_ms,
+            evidence={"line_index": line["index"], "samples": 0}, ctx=ctx,
+            recommended_action="none",
+        )]
     if errors and visible == 0 and not clipped_at:
         findings.append(make_finding(
             state="ERROR", reason_code="frame_extract_failed", category="visual",
@@ -805,9 +815,27 @@ def _stability_finding(
     return None
 
 
+def _other_line_covers(lines: Sequence[Mapping[str, Any]], line: Mapping[str, Any], moment: float) -> bool:
+    """True when another approved line still owns this timestamp.
+
+    A pre-onset probe 150 ms before the current line often lands inside the
+    previous line. Ink there is that line, not an early entrance of this one.
+    """
+    for other in lines:
+        if not other.get("valid") or other.get("index") == line.get("index"):
+            continue
+        start, end = other.get("start"), other.get("end")
+        if start is None or end is None:
+            continue
+        if float(start) <= float(moment) < float(end):
+            return True
+    return False
+
+
 def _timing_finding(
     line: Mapping[str, Any],
     observations: Sequence[Mapping[str, Any]],
+    lines: Sequence[Mapping[str, Any]],
     *,
     ctx: Mapping[str, Any],
     thresholds: GateThresholds,
@@ -840,8 +868,19 @@ def _timing_finding(
         return _visible(observation.get("analysis") or {}, thresholds)
 
     start = float(line["start"])
-    if shows(pre):
-        offset_ms = int(round((float(pre.get("t") or (start - thresholds.lead_s)) - start) * 1000))
+    pre_t = float(pre.get("t") or (start - thresholds.lead_s))
+    # The pre-onset frame of a back-to-back line still shows the previous line.
+    # That ink is not a measurement of this line's entrance.
+    pre_belongs_to_other = shows(pre) and _other_line_covers(lines, line, pre_t)
+    ignored = {"pre_onset_ignored": "other_line_active"} if pre_belongs_to_other else {}
+
+    def finish(finding: dict[str, Any]) -> dict[str, Any]:
+        if ignored:
+            finding["evidence"] = {**finding["evidence"], **ignored}
+        return finding
+
+    if shows(pre) and not pre_belongs_to_other:
+        offset_ms = int(round((pre_t - start) * 1000))
         return make_finding(
             state="REVIEW", reason_code="appearance_early", category="timing",
             detector_version=DETECTOR_TIME, start_ms=start_ms, end_ms=end_ms,
@@ -849,20 +888,20 @@ def _timing_finding(
             ctx=ctx,
         )
     if shows(onset):
-        return make_finding(
+        return finish(make_finding(
             state="PASS", reason_code="timing_pass", category="timing",
             detector_version=DETECTOR_TIME, start_ms=start_ms, end_ms=end_ms,
             evidence={"line_index": line["index"], "offset_ms": 0, "offset_bound": "by_onset"},
             ctx=ctx,
-        )
+        ))
     if shows(post):
         offset_ms = int(round((float(post.get("t") or (start + thresholds.late_s)) - start) * 1000))
-        return make_finding(
+        return finish(make_finding(
             state="WARN", reason_code="appearance_late", category="timing",
             detector_version=DETECTOR_TIME, start_ms=start_ms, end_ms=end_ms,
             evidence={"line_index": line["index"], "offset_ms": offset_ms, "offset_bound": "at_or_before"},
             ctx=ctx,
-        )
+        ))
     later = [
         item for item in observations
         if item.get("role") in {"hold", "word_onset", "pre_exit"}
@@ -872,22 +911,23 @@ def _timing_finding(
     if later:
         earliest = min(later, key=lambda item: float(item.get("t") or 0))
         offset_ms = int(round((float(earliest.get("t") or 0) - start) * 1000))
-        return make_finding(
+        return finish(make_finding(
             state="REVIEW", reason_code="appearance_late", category="timing",
             detector_version=DETECTOR_TIME, start_ms=start_ms, end_ms=end_ms,
             evidence={"line_index": line["index"], "offset_ms": offset_ms, "offset_bound": "at_or_before"},
             ctx=ctx,
-        )
-    return make_finding(
+        ))
+    return finish(make_finding(
         state="NOT_EVALUATED", reason_code="text_not_confirmed", category="timing",
         detector_version=DETECTOR_TIME, start_ms=start_ms, end_ms=end_ms,
         evidence={"line_index": line["index"]}, ctx=ctx, recommended_action="none",
-    )
+    ))
 
 
 def _evaluate_line(
     line: Mapping[str, Any],
     observations: Sequence[Mapping[str, Any]],
+    lines: Sequence[Mapping[str, Any]] = (),
     *,
     ctx: Mapping[str, Any],
     thresholds: GateThresholds,
@@ -895,7 +935,7 @@ def _evaluate_line(
     visual = _geometry_findings(line, observations, ctx=ctx, thresholds=thresholds)
     # Stability NOT_EVALUATED must not erase a real visual PASS/REVIEW pair:
     # it is already included. Timing is separate.
-    timing = [_timing_finding(line, observations, ctx=ctx, thresholds=thresholds)]
+    timing = [_timing_finding(line, observations, lines, ctx=ctx, thresholds=thresholds)]
     # A visual PASS plus a stability NOT_EVALUATED should not claim the line
     # fully passed. Drop the synthetic PASS when another visual finding exists.
     if any(item["state"] != "PASS" for item in visual):

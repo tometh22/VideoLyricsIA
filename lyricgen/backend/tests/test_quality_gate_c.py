@@ -244,3 +244,61 @@ def test_shadow_attach_is_off_until_enabled_and_preserves_approval(monkeypatch, 
 
 def test_states_constant_matches_schema():
     assert STATES == ("PASS", "WARN", "REVIEW", "NOT_EVALUATED", "ERROR")
+
+
+def test_a_line_with_no_frames_is_not_a_visual_pass():
+    from quality_gate_c import evaluate_observations, plan_timeline
+
+    lines = plan_timeline([
+        {"start": 1.0, "end": 3.0, "text": "uno"},
+        {"start": 3.0, "end": 5.0, "text": "dos"},
+    ])["lines"]
+    findings = evaluate_observations([], lines, ctx=_context(
+        job_id="cap", delivery_id=None, asset_hash=None,
+        pipeline_version=None, renderer_version=None,
+    ))
+    assert findings
+    assert all(item["reason_code"] != "visual_pass" for item in findings)
+    unsampled = [item for item in findings if item["reason_code"] == "visual_not_sampled"]
+    assert len(unsampled) == 2
+    assert all(item["state"] == "NOT_EVALUATED" for item in unsampled)
+    assert aggregate_state(item["state"] for item in findings) == "NOT_EVALUATED"
+
+
+def test_previous_line_ink_is_not_an_early_appearance():
+    text = _frame(lambda draw: draw.rectangle((80, 76, 240, 112), fill=(245, 245, 245)))
+    blank = _frame(lambda draw: None)
+
+    def probes(line_index, start, pre_image):
+        return [
+            _line(pre_image, "pre_onset", round(start - 0.15, 3), line_index),
+            _line(text, "onset", start, line_index),
+            _line(text, "post_onset", round(start + 0.15, 3), line_index),
+            _line(text, "hold", start + 1.0, line_index),
+            _line(text, "pre_exit", start + 1.9, line_index),
+        ]
+
+    bundle = run_gate_c(
+        job_id="back-to-back",
+        segments=[
+            {"start": 1.0, "end": 3.0, "text": "uno"},
+            {"start": 3.0, "end": 5.0, "text": "dos"},
+        ],
+        prepared_frames=probes(0, 1.0, blank) + probes(1, 3.0, text),
+    )
+    assert not any(item["reason_code"] == "appearance_early" for item in bundle["items"])
+    second = [
+        item for item in bundle["items"]
+        if item["category"] == "timing" and item["evidence"].get("line_index") == 1
+    ]
+    assert any(item["reason_code"] == "timing_pass" for item in second)
+    assert second[0]["evidence"]["pre_onset_ignored"] == "other_line_active"
+    # A line with no neighbour still treats ink before its start as early.
+    early = _run([
+        _line(text, "pre_onset", 0.85),
+        _line(text, "onset", 1.0),
+        _line(text, "post_onset", 1.15),
+        _line(text, "hold", 2.0),
+        _line(text, "pre_exit", 2.95),
+    ])
+    assert any(item["reason_code"] == "appearance_early" for item in early["items"])

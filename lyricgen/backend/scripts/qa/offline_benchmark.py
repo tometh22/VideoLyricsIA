@@ -267,20 +267,53 @@ def _song_cost(song: Mapping[str, Any]) -> float:
     return sum(float(item.get("incremental_cost_usd") or 0.0) for item in (gate.get("items") or []) if isinstance(item, Mapping))
 
 
-def _timing_offsets(song: Mapping[str, Any]) -> list[float]:
+# Gate C probes are one-sided. ``at_or_before`` and ``by_onset`` are bounds,
+# not the instant the glyph appeared. They must not enter MAE or p95.
+_CENSORED_OFFSET_BOUNDS = frozenset({"at_or_before", "by_onset"})
+_MEASURED_OFFSET_BOUNDS = frozenset({"measured", "exact"})
+
+
+def _timing_offsets(song: Mapping[str, Any]) -> tuple[list[float], list[dict[str, Any]]]:
+    """Return exact offsets and, separately, censored Gate C bounds.
+
+    An explicit ``timing_offsets_ms`` list is a measured dataset. Offsets read
+    from a quality-gate bundle count as measurements only when the item says
+    ``offset_bound`` is ``measured`` or ``exact``. ``at_or_before`` and
+    ``by_onset`` stay in the censored list.
+    """
     if isinstance(song.get("timing_offsets_ms"), list):
-        return [float(value) for value in song["timing_offsets_ms"]]
+        return [float(value) for value in song["timing_offsets_ms"]], []
     gate = song.get("quality_gate") if isinstance(song.get("quality_gate"), Mapping) else {}
-    offsets = []
+    measured: list[float] = []
+    censored: list[dict[str, Any]] = []
     for item in gate.get("items") or []:
         if not isinstance(item, Mapping) or item.get("category") not in {"timing", "appearance_timing"}:
             continue
-        evidence = item.get("evidence") or {}
+        evidence = item.get("evidence") if isinstance(item.get("evidence"), Mapping) else {}
+        bound = str(evidence.get("offset_bound") or "")
+        values: list[float] = []
         if "offset_ms" in evidence:
-            offsets.append(float(evidence["offset_ms"]))
+            values.append(float(evidence["offset_ms"]))
         for value in evidence.get("offsets_ms") or []:
-            offsets.append(float(value))
-    return offsets
+            if isinstance(value, Mapping) and "offset_ms" in value:
+                nested = str(value.get("offset_bound") or bound)
+                number = float(value["offset_ms"])
+                if nested in _CENSORED_OFFSET_BOUNDS or nested not in _MEASURED_OFFSET_BOUNDS:
+                    censored.append({"offset_ms": number, "offset_bound": nested or "unlabeled"})
+                else:
+                    measured.append(number)
+            else:
+                values.append(float(value))
+        if not values:
+            continue
+        if bound in _MEASURED_OFFSET_BOUNDS:
+            measured.extend(values)
+        else:
+            censored.extend(
+                {"offset_ms": number, "offset_bound": bound or "unlabeled"}
+                for number in values
+            )
+    return measured, censored
 
 
 def _precision_recall(true_positive: int, false_positive: int, false_negative: int) -> dict[str, Any]:
@@ -326,6 +359,7 @@ def score_songs(songs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     vocal_hits = vocal_expected = vocal_found = 0
     vocal_songs = 0
     timing: list[float] = []
+    censored: list[dict[str, Any]] = []
     category: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
     false_alerts: list[int] = []
     edit_times: list[float] = []
@@ -372,7 +406,9 @@ def score_songs(songs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             vocal_expected += expected
             vocal_found += found
             vocal_songs += 1
-        timing.extend(abs(value) for value in _timing_offsets(song))
+        measured_offsets, censored_offsets = _timing_offsets(song)
+        timing.extend(abs(value) for value in measured_offsets)
+        censored.extend(censored_offsets)
         categories = song.get("categories")
         if isinstance(categories, Mapping):
             for name, row in categories.items():
@@ -411,6 +447,12 @@ def score_songs(songs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "timing_mae_ms": (sum(timing) / len(timing)) if timing else None,
         "timing_p95_ms": _percentile(timing, 95),
         "timing_status": "EVALUATED" if timing else "NOT_EVALUATED",
+        "timing_censored": {
+            "count": len(censored),
+            "at_or_before_ms": [row["offset_ms"] for row in censored if row["offset_bound"] == "at_or_before"],
+            "by_onset_ms": [row["offset_ms"] for row in censored if row["offset_bound"] == "by_onset"],
+            "unlabeled_ms": [row["offset_ms"] for row in censored if row["offset_bound"] == "unlabeled"],
+        },
         "categories": {name: _precision_recall(*counts) for name, counts in sorted(category.items())},
         "false_alerts_per_song": (sum(false_alerts) / len(false_alerts)) if false_alerts else None,
         "false_alerts_status": "EVALUATED" if false_alerts else "NOT_EVALUATED",

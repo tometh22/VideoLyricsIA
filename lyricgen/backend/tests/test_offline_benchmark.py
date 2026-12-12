@@ -127,12 +127,61 @@ def test_gate_bundle_cost_and_offsets_are_scored_when_the_row_has_no_override():
             "items": [{
                 "category": "timing", "state": "WARN",
                 "incremental_cost_usd": 0.0,
-                "evidence": {"offset_ms": 80},
+                "evidence": {"offset_ms": 80, "offset_bound": "measured"},
             }],
         },
     }])
     assert report["deterministic_cost_is_zero"] is True
     assert report["splits"]["calibration"]["timing_mae_ms"] == pytest.approx(80)
+
+
+def test_censored_timing_bounds_do_not_enter_mae_or_p95():
+    base = {
+        "artist": "Zeta", "title": "Cota", "country": "AR", "campaign": "rock",
+        "reference_text": "a", "hypothesis_text": "a", "deterministic": True,
+    }
+    censored = run_benchmark([{
+        **base,
+        "song_id": "bounds",
+        "quality_gate": {
+            "incremental_cost_usd": 0.0,
+            "items": [
+                {"category": "timing", "state": "REVIEW", "incremental_cost_usd": 0.0,
+                 "evidence": {"offset_ms": -150, "offset_bound": "at_or_before"}},
+                {"category": "timing", "state": "PASS", "incremental_cost_usd": 0.0,
+                 "evidence": {"offset_ms": 0, "offset_bound": "by_onset"}},
+                {"category": "timing", "state": "WARN", "incremental_cost_usd": 0.0,
+                 "evidence": {"offset_ms": 150, "offset_bound": "at_or_before"}},
+            ],
+        },
+    }])
+    metrics = censored["splits"]["calibration"]
+    assert metrics["timing_status"] == "NOT_EVALUATED"
+    assert metrics["timing_mae_ms"] is None
+    assert metrics["timing_p95_ms"] is None
+    assert metrics["timing_censored"]["count"] == 3
+    assert metrics["timing_censored"]["at_or_before_ms"] == [-150, 150]
+    assert metrics["timing_censored"]["by_onset_ms"] == [0]
+
+    mixed = run_benchmark([{
+        **base,
+        "song_id": "mixed",
+        "quality_gate": {
+            "incremental_cost_usd": 0.0,
+            "items": [
+                {"category": "timing", "incremental_cost_usd": 0.0,
+                 "evidence": {"offset_ms": 40, "offset_bound": "measured"}},
+                {"category": "timing", "incremental_cost_usd": 0.0,
+                 "evidence": {"offset_ms": 150, "offset_bound": "at_or_before"}},
+            ],
+        },
+    }])
+    got = mixed["splits"]["calibration"]
+    assert got["timing_status"] == "EVALUATED"
+    assert got["timing_mae_ms"] == pytest.approx(40)
+    assert got["timing_p95_ms"] == pytest.approx(40)
+    assert got["timing_censored"]["count"] == 1
+    assert got["timing_censored"]["at_or_before_ms"] == [150]
 
 
 def test_missing_evidence_is_not_a_zero():
