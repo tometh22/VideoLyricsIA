@@ -80,6 +80,51 @@ def test_a_very_long_line_takes_more_rows_instead_of_turning_tiny(look_id, size)
 
 
 @pytest.mark.parametrize("look_id", LOOKS)
+def test_a_gap_under_250ms_does_not_cover_the_next_line(look_id):
+    # A 250 ms floor used to extend a 1.0–1.2 s line to 1.25 s when the next
+    # line started at 1.1 s, so both were on screen together.
+    segs = [{"text": "primera voz", "start": 1.0, "end": 1.2},
+            {"text": "segunda entrada", "start": 1.1, "end": 2.4}]
+    doc = L.build_look_ass(segs, L.LOOKS[look_id], width=1920, height=1080, duration=4.0)
+    words = [d.split(",", 9) for d in _dialogues(doc) if "\\p1" not in d]
+    first = [p for p in words if any(t in p[9].upper() for t in ("PRIMERA", "VOZ"))]
+    second = [p for p in words if any(t in p[9].upper() for t in ("SEGUNDA", "ENTRADA"))]
+    assert first and second
+    assert max(_secs(p[2]) for p in first) <= 1.1 + 0.011
+    assert min(_secs(p[1]) for p in second) >= 1.1 - 0.011
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
+def test_a_late_word_stays_on_its_sung_onset(look_id):
+    # Codex reproduction: a word at 4.85 s in a 1–5 s line was pulled to
+    # 4.74 s (mn_folklore, 110 ms early) or 4.68 s (mn_zamba, 170 ms early)
+    # so the exit animation could finish, and the exit began before the note.
+    # The entrance may lead by the designed 60 ms (+ the 30 ms perceptual
+    # onset). It may not lead by more than that, and the exit waits.
+    sung = 4.85
+    seg = {"text": "palabra", "start": 1.0, "end": 5.0,
+           "words": [{"word": "palabra", "start": sung, "end": 4.98}]}
+    doc = L.build_look_ass([seg], L.LOOKS[look_id], width=1920, height=1080, duration=6.0)
+    starts, exit_starts, ends = [], [], []
+    for d in _dialogues(doc):
+        if "\\p1" in d or "PALABRA" not in d.upper():
+            continue
+        parts = d.split(",", 9)
+        begin, end = _secs(parts[1]), _secs(parts[2])
+        starts.append(begin)
+        ends.append(end)
+        if re.search(r"\\t\(0,\d+,[^)]*\\alpha&HFF&", parts[9]):
+            exit_starts.append(begin)
+    assert starts
+    appear = min(starts)
+    assert sung - 0.10 <= appear <= sung + 0.011
+    if exit_starts:
+        assert min(exit_starts) >= sung - 0.011
+    else:
+        assert max(ends) >= 5.0 - 0.02
+
+
+@pytest.mark.parametrize("look_id", LOOKS)
 def test_overlapping_lines_never_share_the_screen(look_id):
     segs = [{"text": "segunda voz encima", "start": 1.5, "end": 3.5},
             {"text": "primera línea larga del coro", "start": 0.2, "end": 3.0}]
