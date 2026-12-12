@@ -829,6 +829,74 @@ def qc_input_identity(job, *, include_quality=True):
             effective_delivery_qc_mode())
 
 
+def _quality_gate_c_enabled() -> bool:
+    """Shadow Gate C. Off unless enabled, and QUALITY_GATE_C_KILL always wins."""
+    flags = {"1", "true", "yes", "on", "shadow"}
+    if os.environ.get("QUALITY_GATE_C_KILL", "").strip().lower() in flags:
+        return False
+    return os.environ.get("QUALITY_GATE_C_ENABLED", "").strip().lower() in flags
+
+
+def _attach_quality_gate_shadow(report: dict[str, Any], *, job: Any, video_path: str,
+                                segments: Sequence[Mapping[str, Any]]) -> None:
+    """Attach Gate C findings. Shadow mode cannot change approval or issues.
+
+    The scan only reads the encoded MP4 that Delivery QC was already given.
+    OCR stays unwired: this path never passes a callback and never calls Gemini.
+    """
+    if not _quality_gate_c_enabled():
+        return
+    preserved = {
+        key: deepcopy(report[key])
+        for key in ("approval", "decision", "issues", "checks", "summary", "check_summary", "status", "mode")
+        if key in report
+    }
+    try:
+        from quality_gate_c import run_gate_c
+        quality = getattr(job, "transcription_quality", None)
+        quality = quality if isinstance(quality, Mapping) else {}
+        windows = quality.get("unsafe_windows")
+        report["quality_gate"] = run_gate_c(
+            video_path=video_path,
+            segments=list(segments or []),
+            job_id=str(getattr(job, "job_id", "") or ""),
+            delivery_id=getattr(job, "delivery_id", None),
+            asset_hash=report.get("artifact_sha256"),
+            pipeline_version=str(quality.get("pipeline_release") or "unknown"),
+            renderer_version=str(quality.get("renderer_version") or "unknown"),
+            flagged_windows=list(windows) if isinstance(windows, list) else [],
+            ocr_callback=None,
+        )
+    except Exception as exc:
+        try:
+            from quality_gate_c import infrastructure_error_bundle
+            report["quality_gate"] = infrastructure_error_bundle(
+                exc,
+                job_id=str(getattr(job, "job_id", "") or ""),
+                asset_hash=report.get("artifact_sha256"),
+            )
+        except Exception:
+            report["quality_gate"] = {
+                "schema": "genly.quality_gate.v1",
+                "gate": "C",
+                "mode": "shadow",
+                "blocking": False,
+                "state": "ERROR",
+                "incremental_cost_usd": 0.0,
+                "items": [{
+                    "schema": "genly.quality_gate.v1",
+                    "gate": "C",
+                    "state": "ERROR",
+                    "reason_code": "infrastructure_error",
+                    "severity": "critical",
+                    "incremental_cost_usd": 0.0,
+                    "blocking": False,
+                }],
+            }
+    for key, value in preserved.items():
+        report[key] = value
+
+
 def run_delivery_qc_for_job(job_id: str, video_path: str, *, segments=None,
                             expected_input=None, expected_source_fingerprint=None,
                             mode_override=None, force=False,
@@ -885,6 +953,8 @@ def run_delivery_qc_for_job(job_id: str, video_path: str, *, segments=None,
                     snapshot, report,
                     for_umg_delivery=(mode_override == "enforce" or is_umg_delivery_job(snapshot)),
                 )
+            # Shadow only: findings ride on the report and cannot move the gate.
+            _attach_quality_gate_shadow(report, job=snapshot, video_path=video_path, segments=rows)
             job = db.query(Job).filter(Job.job_id == job_id).populate_existing().with_for_update().first()
             if job is None:
                 raise RuntimeError('delivery_qc_input_changed')
