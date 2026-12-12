@@ -106,6 +106,93 @@ def test_early_onset_warns_at_150ms_and_reviews_at_300ms():
     assert report["state"] == "REVIEW"
 
 
+def _enter_exit(word, start, exit_at, end):
+    """Entrance plus the exit fade, the way a word-timed look paints one word."""
+    return (
+        f"Dialogue: 2,{_ts(start)},{_ts(exit_at)},Lyric,,0,0,0,,{{\\pos(960,540)\\fs80}}{word}\n"
+        f"Dialogue: 2,{_ts(exit_at)},{_ts(end)},Lyric,,0,0,0,,"
+        f"{{\\pos(960,540)\\fs80\\t(0,200,\\alpha&HFF&)}}{word}\n"
+    )
+
+
+def _ts(seconds):
+    cs = int(round(seconds * 100))
+    s, cs = divmod(cs, 100)
+    m, s = divmod(s, 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def test_repeated_words_keep_their_own_onset():
+    # "no" at 1 s and "no" at 3 s. Merging both into one span that starts
+    # at 1 s used to call the second one two seconds early.
+    body = _enter_exit("no", 1.00, 1.40, 1.80) + _enter_exit("no", 3.00, 3.40, 3.80)
+    report = vp.run_visual_preflight(
+        _ass(body),
+        [{"text": "no no", "start": 1.0, "end": 3.9,
+          "words": [{"word": "no", "start": 1.0, "end": 1.4},
+                    {"word": "no", "start": 3.0, "end": 3.4}]}],
+        look=L.LOOKS["mn_folklore"], animation="none", case_fn=str.upper,
+    )
+    assert not _by(report, "early_word_onset")
+    assert not _by(report, "exit_before_vocal")
+    assert not _by(report, "word_not_visible")
+
+
+def test_a_missing_repeat_is_still_a_review():
+    body = _enter_exit("no", 1.00, 1.40, 1.80)
+    report = vp.run_visual_preflight(
+        _ass(body),
+        [{"text": "no no", "start": 1.0, "end": 3.9,
+          "words": [{"word": "no", "start": 1.0, "end": 1.4},
+                    {"word": "no", "start": 3.0, "end": 3.4}]}],
+        look=L.LOOKS["mn_folklore"], animation="none", case_fn=str.upper,
+    )
+    missing = _by(report, "word_not_visible")
+    assert missing and missing[0]["state"] == "REVIEW"
+    assert not _by(report, "early_word_onset")
+
+
+def test_abutting_events_count_as_one_visible_word():
+    # The next word starts at the instant the previous one ends, and a
+    # word's exit starts when its entrance ends. Neither boundary is two
+    # words on screen.
+    body = (
+        _enter_exit("hola", 1.00, 1.40, 1.80)
+        + _enter_exit("mundo", 1.80, 2.20, 2.60)
+        + _enter_exit("lindo", 2.60, 3.00, 3.40)
+    )
+    report = vp.run_visual_preflight(
+        _ass(body),
+        [{"text": "hola mundo lindo", "start": 1.0, "end": 3.5,
+          "words": [{"word": "hola", "start": 1.0, "end": 1.4},
+                    {"word": "mundo", "start": 1.8, "end": 2.2},
+                    {"word": "lindo", "start": 2.6, "end": 3.0}]}],
+        look=L.LOOKS["mn_folklore"], animation="none", case_fn=str.upper,
+        context={"tenant_id": "universal_argentina"},
+    )
+    count = _by(report, "visible_word_count")[0]
+    assert count["evidence"]["simultaneous_words"] == 1
+    prefs = _by(report, "single_word_context")
+    assert prefs and prefs[0]["state"] == "WARN"
+
+
+def test_words_that_share_the_screen_count_as_two():
+    body = (
+        "Dialogue: 2,0:00:01.00,0:00:02.50,Lyric,,0,0,0,,{\\pos(960,540)\\fs80}hola\n"
+        "Dialogue: 2,0:00:02.00,0:00:03.00,Lyric,,0,0,0,,{\\pos(960,540)\\fs80}mundo\n"
+    )
+    report = vp.run_visual_preflight(
+        _ass(body),
+        [{"text": "hola mundo", "start": 1.0, "end": 3.0,
+          "words": [{"word": "hola", "start": 1.0, "end": 1.6},
+                    {"word": "mundo", "start": 2.0, "end": 2.8}]}],
+        look=L.LOOKS["mn_folklore"], animation="none", case_fn=str.upper,
+    )
+    count = _by(report, "visible_word_count")[0]
+    assert count["evidence"]["simultaneous_words"] == 2
+
+
 def test_phrase_ahead_is_not_an_early_word(monkeypatch):
     # cine paints the whole line at the approved start. Later words are
     # supposed to be on screen before they are sung.

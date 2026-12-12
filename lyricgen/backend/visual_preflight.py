@@ -426,25 +426,76 @@ def _saturation(hex_color: str) -> float | None:
     return (peak - min(r, g, b)) / peak
 
 
-def _merged_words(events: list[Event], clock: LineClock) -> dict[str, dict]:
-    """One visibility span per approved token, in token order."""
-    buckets: dict[str, list[tuple[float, float, float | None]]] = {}
-    for event in events:
-        if event.segment != clock.index or event.start is None or event.end is None:
+# An entrance event ends where its exit event begins. That join, and a
+# centisecond of ASS rounding, is still one occurrence. A later repeat of
+# the same word is not.
+_SAME_OCCURRENCE_GAP_S = 0.02
+
+
+def _visible_occurrences(events: list[Event]) -> dict[str, list[dict]]:
+    """One visibility span per sung occurrence of a token.
+
+    Entrance and exit events of the same occurrence merge. A second copy in
+    the same event, or a later repeat, stays its own occurrence, in onset
+    order. Matching by text alone would glue "no" at 1 s to "no" at 3 s and
+    call the second one two seconds early.
+    """
+    spans_by_key: dict[str, list[tuple]] = {}
+    for event_i, event in enumerate(events):
+        if event.start is None or event.end is None:
             continue
+        seen_here: dict[str, int] = {}
         for tok, appear, disappear, exit_at in event.words:
             key = _norm_token(tok)
             if not key:
                 continue
-            buckets.setdefault(key, []).append((appear, disappear, exit_at))
-    merged: dict[str, dict] = {}
-    for key, spans in buckets.items():
-        merged[key] = {
-            "appear": min(s[0] for s in spans),
-            "disappear": max(s[1] for s in spans),
-            "exit_at": min((s[2] for s in spans if s[2] is not None), default=None),
-        }
-    return merged
+            seen_here[key] = seen_here.get(key, 0) + 1
+            spans_by_key.setdefault(key, []).append(
+                (appear, disappear, exit_at, event_i, seen_here[key])
+            )
+    grouped: dict[str, list[dict]] = {}
+    for key, spans in spans_by_key.items():
+        spans.sort(key=lambda item: (item[0], item[3], item[4]))
+        groups: list[dict] = []
+        for appear, disappear, exit_at, event_i, _ord in spans:
+            placed = False
+            for group in groups:
+                if event_i in group["events"]:
+                    continue
+                overlaps = any(
+                    appear < end - _SAME_OCCURRENCE_GAP_S
+                    and start < disappear - _SAME_OCCURRENCE_GAP_S
+                    for start, end in group["intervals"]
+                )
+                if overlaps:
+                    continue
+                continues = (
+                    appear <= group["disappear"] + _SAME_OCCURRENCE_GAP_S
+                    and disappear >= group["appear"] - _SAME_OCCURRENCE_GAP_S
+                )
+                if not continues:
+                    continue
+                group["appear"] = min(group["appear"], appear)
+                group["disappear"] = max(group["disappear"], disappear)
+                if exit_at is not None:
+                    prev = group["exit_at"]
+                    group["exit_at"] = exit_at if prev is None else min(prev, exit_at)
+                group["events"].add(event_i)
+                group["intervals"].append((appear, disappear))
+                placed = True
+                break
+            if placed:
+                continue
+            groups.append({
+                "appear": appear,
+                "disappear": disappear,
+                "exit_at": exit_at,
+                "events": {event_i},
+                "intervals": [(appear, disappear)],
+            })
+        groups.sort(key=lambda group: (group["appear"], group["disappear"]))
+        grouped[key] = groups
+    return grouped
 
 
 def _b_ass(events, invalid, clocks, look, animation, ctx, digest) -> list[dict]:
@@ -544,12 +595,23 @@ def _b_ass(events, invalid, clocks, look, animation, ctx, digest) -> list[dict]:
                     **base,
                 ))
             continue
-        merged = _merged_words(owned, clock)
-        by_token = {_norm_token(t["word"]): t for t in clock.timings}
+        seen_by_key = _visible_occurrences(owned)
+        approved_by_key: dict[str, list[dict]] = {}
+        for timing in clock.timings:
+            timing_key = _norm_token(str(timing.get("word", "")))
+            if timing_key:
+                approved_by_key.setdefault(timing_key, []).append(timing)
+        cursor: dict[str, int] = {}
         for token in clock.tokens:
             key = _norm_token(token)
-            approved = by_token.get(key)
-            seen = merged.get(key)
+            if not key:
+                continue
+            nth = cursor.get(key, 0)
+            cursor[key] = nth + 1
+            approved_list = approved_by_key.get(key, [])
+            seen_list = seen_by_key.get(key, [])
+            approved = approved_list[nth] if nth < len(approved_list) else None
+            seen = seen_list[nth] if nth < len(seen_list) else None
             if approved is None or seen is None:
                 if clock.places_words and key:
                     findings.append(qg.finding(
@@ -649,7 +711,10 @@ def _max_simultaneous(events: list[Event]) -> int:
             continue
         points.append((event.start, len(event.tokens)))
         points.append((event.end, -len(event.tokens)))
-    points.sort(key=lambda item: (item[0], -item[1]))
+    # Endings first at the same timestamp. An exit that starts when the
+    # entrance ends is one word, not two, and a following word is not yet
+    # on screen.
+    points.sort(key=lambda item: (item[0], 0 if item[1] < 0 else 1))
     current = best = 0
     for _t, delta in points:
         current += delta
