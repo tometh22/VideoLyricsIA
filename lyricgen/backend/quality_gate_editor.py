@@ -69,7 +69,11 @@ def observe_editor_checkpoint(db, job, *, document=None, reason: str,
             "reason": metrics.get("evidence_reason"),
             "voiced_gaps_measured": bool(metrics.get("voiced_gaps_measured")),
         }
-        job.transcription_quality = quality
+        # A signed delivery report fingerprints the whole transcription_quality
+        # blob. Writing the shadow document onto a still-fresh report would
+        # block publication. The ledger keeps the finding either way.
+        if not _signed_delivery_fingerprint_matches(job):
+            job.transcription_quality = quality
         _ledger(db, job, gate)
         return True
     except Exception as exc:
@@ -78,6 +82,24 @@ def observe_editor_checkpoint(db, job, *, document=None, reason: str,
             type(exc).__name__,
         )
         return False
+
+
+def _signed_delivery_fingerprint_matches(job) -> bool:
+    """True when a COMPLETE delivery QC report still matches this job.
+
+    Shadow findings must not be the write that makes that report stale.
+    """
+    report = getattr(job, "delivery_qc", None)
+    if not isinstance(report, dict) or report.get("status") != "COMPLETE":
+        return False
+    signed = report.get("source_fingerprint")
+    if not signed:
+        return False
+    try:
+        from delivery_qc_runtime import delivery_qc_source_fingerprint
+        return delivery_qc_source_fingerprint(job) == signed
+    except Exception:
+        return True
 
 
 def _keep_window_item(previous_gate: dict, gate: dict) -> dict:

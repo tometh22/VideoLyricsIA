@@ -1092,11 +1092,23 @@ def _narrow_window(window: dict, cap_s: float, *, commit: bool = False) -> dict:
     return narrowed
 
 
+# These reasons need the tile that holds the refrain, in time order. A short
+# tail must not spend the Gemini budget before that tile.
+_CHRONOLOGICAL_REASONS = {
+    "live_structural_disagreement",
+    "acoustic_cardinality_disagreement",
+    "ctc_short_repeated_motif",
+}
+
+
 def _window_rank(window: dict) -> tuple:
     reasons = _window_reasons(window)
     priority = min((_WINDOW_PRIORITY.get(reason, 9) for reason in reasons), default=9)
     duration = max(0.0, _f(window.get("end")) - _f(window.get("start")))
-    return (priority, duration, _f(window.get("start")))
+    start = _f(window.get("start"))
+    if any(reason in _CHRONOLOGICAL_REASONS for reason in reasons):
+        return (priority, 0, start, duration)
+    return (priority, 1, duration, start)
 
 
 def select_actionable_windows(windows: list[dict], *, max_windows: int,

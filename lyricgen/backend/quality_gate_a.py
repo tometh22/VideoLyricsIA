@@ -5,6 +5,7 @@ approvals, or delivery state, and they do not call a paid model.
 """
 from __future__ import annotations
 
+import math
 import os
 import time
 import unicodedata
@@ -377,6 +378,21 @@ def _word_timing_items(identity, segments) -> list[dict]:
             ))
             continue
         word_tokens = [token for token in (_token(_word_text(word)) for word in raw_words) if token]
+        if not _word_times_are_usable(raw_words):
+            findings.append(build_record(
+                identity, detector_version="A-WT@1", category="word_timing",
+                reason_code="word_timestamps_invalid", state="REVIEW",
+                severity="review",
+                start_ms=_segment_ms(segment, "start"),
+                end_ms=_segment_ms(segment, "end"),
+                recommended_action="re-align line",
+                evidence={
+                    "display_tokens": display[:12],
+                    "word_tokens": word_tokens[:12],
+                    "timestamps_usable": False,
+                },
+            ))
+            continue
         if word_tokens != display:
             findings.append(build_record(
                 identity, detector_version="A-WT@1", category="word_timing",
@@ -469,7 +485,7 @@ def _repetition_items(identity, segments, reference_text: str) -> list[dict]:
             evidence_missing=True, evidence={},
         )]
     reference_counts = _line_counts(reference_text)
-    output_counts = _line_counts_from_segments(segments)
+    output_tokens = _output_tokens(segments)
     repeated = {line: count for line, count in reference_counts.items() if count >= 2}
     if not repeated:
         return [build_record(
@@ -479,7 +495,7 @@ def _repetition_items(identity, segments, reference_text: str) -> list[dict]:
         )]
     findings = []
     for line, reference_count in repeated.items():
-        output_count = output_counts.get(line, 0)
+        output_count = _contiguous_count(output_tokens, line.split())
         if output_count >= reference_count:
             continue
         start_ms, end_ms = _phrase_span(segments, line)
@@ -519,12 +535,12 @@ def _reference_items(identity, segments, reference_text: str, asr_words) -> list
         ))
         return items
     reference_counts = _line_counts(reference_text)
-    output_counts = _line_counts_from_segments(segments)
+    output_tokens = _output_tokens(segments)
     missing = []
     for line, reference_count in reference_counts.items():
         if reference_count != 1:
             continue
-        if output_counts.get(line, 0) > 0:
+        if _contiguous_count(output_tokens, line.split()) > 0:
             continue
         if len(line.split()) < 4:
             continue
@@ -622,30 +638,72 @@ def _line_counts(text: str) -> dict[str, int]:
     return counts
 
 
-def _line_counts_from_segments(segments) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for text, _segment in _text_rows(segments):
-        if len(text.split()) < 3:
-            continue
-        counts[text] = counts.get(text, 0) + 1
-    return counts
-
-
 def _phrase_span(segments, phrase: str) -> tuple[int | None, int | None]:
-    starts, ends = [], []
+    """Span of the first contiguous match, even when a line is split across cards."""
+    needle = phrase.split()
+    pairs = _token_segments(segments)
+    if not needle or len(needle) > len(pairs):
+        return None, None
+    width = len(needle)
+    for index in range(len(pairs) - width + 1):
+        if [token for token, _segment in pairs[index:index + width]] != needle:
+            continue
+        covered = [segment for _token, segment in pairs[index:index + width]]
+        starts = [value for value in (_segment_ms(segment, "start") for segment in covered) if value is not None]
+        ends = [value for value in (_segment_ms(segment, "end") for segment in covered) if value is not None]
+        return (min(starts) if starts else None, max(ends) if ends else None)
+    return None, None
+
+
+def _output_tokens(segments) -> list[str]:
+    return [token for token, _segment in _token_segments(segments)]
+
+
+def _token_segments(segments) -> list[tuple[str, dict]]:
+    pairs = []
     for segment in segments or []:
         if not isinstance(segment, dict):
             continue
-        if " ".join(_tokens(str(segment.get("text") or ""))) != phrase:
-            continue
-        start, end = _segment_ms(segment, "start"), _segment_ms(segment, "end")
-        if start is not None:
-            starts.append(start)
-        if end is not None:
-            ends.append(end)
-    if not starts and not ends:
-        return None, None
-    return (min(starts) if starts else None, max(ends) if ends else None)
+        for token in _tokens(str(segment.get("text") or "")):
+            pairs.append((token, segment))
+    return pairs
+
+
+def _contiguous_count(tokens: list[str], needle: list[str]) -> int:
+    """Non-overlapping occurrences of ``needle`` in order, across card boundaries."""
+    if not needle or len(needle) > len(tokens):
+        return 0
+    count = 0
+    index = 0
+    width = len(needle)
+    while index <= len(tokens) - width:
+        if tokens[index:index + width] == needle:
+            count += 1
+            index += width
+        else:
+            index += 1
+    return count
+
+
+def _word_times_are_usable(words) -> bool:
+    """True only when every token has a finite, ordered start and end."""
+    previous_start = None
+    saw = False
+    for word in words or []:
+        if not isinstance(word, dict):
+            return False
+        try:
+            start = float(word.get("start"))
+            end = float(word.get("end"))
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(start) or not math.isfinite(end) or end <= start:
+            return False
+        if previous_start is not None and start + 1e-6 < previous_start:
+            return False
+        previous_start = start
+        saw = True
+    return saw
 
 
 def _vocalization_runs(tokens: list[str]) -> list[tuple[str, ...]]:

@@ -364,6 +364,76 @@ def test_gate_ledger_strips_lyric_text():
     assert event["properties"]["mutates_output"] is False
 
 
+def test_split_display_cards_do_not_look_like_a_missing_reference_line():
+    reference = "cae la lluvia sobre el pueblo"
+    segments = [
+        _segment(1, 2, "cae la lluvia"),
+        _segment(2, 4, "sobre el pueblo"),
+    ]
+    gate = quality_gate_a.build_gate_a(
+        identity=IDENTITY, segments=segments, reference_text=reference,
+        asr_words=_words("cae la lluvia sobre el pueblo"),
+        metrics={
+            "audio_coverage": 1, "uncovered_seconds": 0,
+            "text_mismatches": 0, "voiced_gap_s": 0,
+            "evidence_status": "available", "voiced_gaps_measured": False,
+        },
+        evidence_evaluation={"state": "AVAILABLE", "voiced_gaps_measured": False},
+        detectors=("A-REF", "A-REP"),
+    )
+    codes = {item["reason_code"] for item in gate["items"]}
+    assert "missing_reference_phrase" not in codes
+    assert "reference_phrases_present" in codes
+    assert segments[0]["text"] == "cae la lluvia"
+
+
+def test_matching_words_without_timestamps_are_not_a_pass():
+    segment = _segment(1, 3, "hola mundo", words=[{"word": "hola"}, {"word": "mundo"}])
+    gate = quality_gate_a.build_gate_a(
+        identity=IDENTITY, segments=[segment], detectors=("A-WT",),
+    )
+    item = gate["items"][0]
+    assert item["reason_code"] == "word_timestamps_invalid"
+    assert item["state"] == "REVIEW"
+    assert segment["text"] == "hola mundo"
+    assert "start" not in segment["words"][0]
+
+
+def test_editor_shadow_keeps_a_signed_delivery_fingerprint():
+    from delivery_qc_runtime import delivery_qc_source_fingerprint
+
+    job = SimpleNamespace(
+        job_id="job-qc", tenant_id="tenant", user_id=1,
+        status="done", segments_json=[{"start": 0, "end": 1, "text": "hola mundo"}],
+        transcription_quality={"decision": "review_required"},
+        delivery_qc={"status": "COMPLETE"},
+        audio_revision=0, input_audio_sha256=None, umg_spec=None,
+        filename="a.wav", workload_class="interactive",
+    )
+    job.delivery_qc["source_fingerprint"] = delivery_qc_source_fingerprint(job)
+    signed = job.delivery_qc["source_fingerprint"]
+    before = dict(job.transcription_quality)
+
+    class DB:
+        def __init__(self):
+            self.events = []
+
+        def add(self, obj):
+            self.events.append(obj)
+
+    stored = observe_editor_checkpoint(
+        DB(), job, document=None, reason="autosave",
+        previous_segments=[{"start": 0, "end": 1, "text": "hola mundo listo ya"}],
+        segments=[{"start": 0, "end": 1, "text": "hola mundo"}],
+        revision=2,
+    )
+    assert stored is True
+    assert job.transcription_quality == before
+    assert "quality_gate" not in job.transcription_quality
+    assert delivery_qc_source_fingerprint(job) == signed
+    assert job.status == "done"
+
+
 def test_killed_detector_is_omitted_and_song_is_not_a_pass(monkeypatch):
     monkeypatch.setenv("QUALITY_GATE_A_WT", "off")
     gate = quality_gate_a.build_gate_a(
