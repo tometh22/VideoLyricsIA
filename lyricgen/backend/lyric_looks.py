@@ -468,6 +468,24 @@ def needs_word_timings(look_id: str | None) -> bool:
     return look is not None and look.layout in WORD_TIMED_LAYOUTS
 
 
+def shows_phrase_ahead(look: Look | None) -> bool:
+    """True when the look paints the whole line at the line's start, before
+    later words are sung.
+
+    Word-timed layouts and the one-word / stack / window motions are the
+    opposite: each word appears at its own onset. Gate B must not call that
+    designed lead an early-onset defect, and must not call a phrase look's
+    early words a defect either.
+    """
+    if look is None:
+        return False
+    if look.layout in WORD_TIMED_LAYOUTS:
+        return False
+    if look.motion in WORD_MOTIONS:
+        return False
+    return True
+
+
 def owns_background(look_id: str | None) -> bool:
     """True when the look paints the whole frame itself (flat cards or a
     gradient), so a generated background would never be seen."""

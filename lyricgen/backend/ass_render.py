@@ -121,24 +121,59 @@ _FADE_DURATIONS_S = {"fade": 0.15, "fade_slow": 0.30}
 # equalize the rendered cap-height to the MONTSERRAT reference (the historical
 # default look), so a given size setting looks the same across every font.
 #
-# Measured empirically on the PROD libass build: rendered cap-height (white-
-# glyph bbox) of an all-caps line at \fs110, factor = h_montserrat / h_font.
-# To regenerate after changing a font file: render fonts/<f>.ttf via
-# build_ass + the libass `subtitles` filter at \fs110 and measure the glyph
-# height; divide Montserrat's height by the font's. (Done on staging via the
-# api service; see PR notes.) NOTE: this is libass-specific — the moviepy/
-# ImageMagick fallback renders at natural cap-height (no metric scaling), so
-# it deliberately does NOT apply this factor.
-_FONT_SIZE_NORM = {
-    "montserrat": 1.0,    # reference
-    "poppins": 1.159,     # h44 → 51 (the reported "muy chiquita" font)
-    "oswald": 0.962,      # h53 → 51
-    "anton": 0.927,       # h55 → 51
-    "jost": 0.911,        # h56 → 51
-    "roboto": 0.85,       # h60 → 51
-    "bebas neue": 0.85,   # h60 → 51
-    "outfit": 0.810,      # h63 → 51
+# Measured cap-height in px of an all-caps line at \\fs110 on the PROD libass
+# build (white-glyph bbox). The normalization factor is
+# cap(Montserrat) / cap(font), so every family lands on the same cap-height.
+# These pixel heights are the measurement; the factors below are derived
+# from them and must not be hand-tuned. To regenerate after changing a font
+# file: render fonts/<f>.ttf via build_ass + the libass `subtitles` filter
+# at \\fs110 and measure the glyph height. NOTE: this is libass-specific —
+# the moviepy/ImageMagick fallback renders at natural cap-height (no metric
+# scaling), so it deliberately does NOT apply this factor.
+_MEASURED_CAP_PX_AT_FS110 = {
+    "montserrat": 51,     # reference
+    "poppins": 44,        # the reported "muy chiquita" font
+    "oswald": 53,
+    "anton": 55,
+    "jost": 56,
+    "roboto": 60,
+    "bebas neue": 60,
+    "outfit": 63,
 }
+_CAP_REFERENCE_PX = _MEASURED_CAP_PX_AT_FS110["montserrat"]
+
+
+def _norm_from_measured_cap(cap_px: int) -> float:
+    """Font-size factor that equalizes `cap_px` (at \\fs110) to Montserrat."""
+    if cap_px <= 0:
+        return 1.0
+    if cap_px == _CAP_REFERENCE_PX:
+        return 1.0
+    return round(_CAP_REFERENCE_PX / float(cap_px), 3)
+
+
+_FONT_SIZE_NORM = {
+    family: _norm_from_measured_cap(cap_px)
+    for family, cap_px in _MEASURED_CAP_PX_AT_FS110.items()
+}
+
+
+def measured_cap_height_px(family: str, font_px: float) -> float | None:
+    """Cap height in px for a tier font at `font_px`, from the measured
+    \\fs110 table. Unknown families return None (they are not silently
+    treated as Montserrat). Secondary words pass their own \\fs."""
+    if not family:
+        return None
+    cap = _MEASURED_CAP_PX_AT_FS110.get(family.strip().lower())
+    if not cap:
+        return None
+    try:
+        px = float(font_px)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(px) or px <= 0:
+        return None
+    return px * (cap / 110.0)
 
 
 def font_size_factor(family: str) -> float:
@@ -766,6 +801,28 @@ def _strip_for_match(tok: str) -> str:
     return "".join(ch for ch in out if ch.isalnum())
 
 
+def word_timings_with_source(
+    display: str,
+    seg_start: float,
+    seg_end: float,
+    raw_words: list | None,
+) -> tuple[list[dict], str]:
+    """Per-word timing plus where the clock came from.
+
+    The list is exactly what `_word_timings` returns. `source` is:
+
+    - ``aligned`` — the approved words reconstructed the display line
+    - ``synthesized`` — the render invented a clock from token lengths
+    - ``empty`` — nothing to paint, or every aligned word sat outside the
+      line window (a foreign clock; not invented at the line start)
+
+    Callers that only need the clock keep using `_word_timings`. Gate B
+    uses the source so a synthesized clock is visible instead of silent.
+    """
+    timings, source = _resolve_word_timings(display, seg_start, seg_end, raw_words)
+    return timings, source
+
+
 def _word_timings(
     display: str,
     seg_start: float,
@@ -789,9 +846,19 @@ def _word_timings(
     words inside, some outside or zero-length — is a broken alignment,
     not a foreign clock, so it falls through to synthesis and the lyric
     still paints across its own window."""
+    timings, _source = _resolve_word_timings(display, seg_start, seg_end, raw_words)
+    return timings
+
+
+def _resolve_word_timings(
+    display: str,
+    seg_start: float,
+    seg_end: float,
+    raw_words: list | None,
+) -> tuple[list[dict], str]:
     tokens = [t for t in (display or "").split() if t]
     if not tokens:
-        return []
+        return [], "empty"
     seg_start = float(seg_start)
     seg_end = max(seg_start + 1e-6, float(seg_end))
 
@@ -834,10 +901,10 @@ def _word_timings(
                     ok = False
                     break
             if ok:
-                return cand
+                return cand, "aligned"
         if ok and not cand:
             # Every aligned word sits wholly outside this window.
-            return []
+            return [], "empty"
 
     # --- Synthesize: split the window proportional to token length ---------
     weights = [len(t) + 1 for t in tokens]  # +1 so 1-char words still get time
@@ -850,7 +917,7 @@ def _word_timings(
         out.append({"word": tok, "start": cursor, "end": cursor + dur})
         cursor += dur
     out[-1]["end"] = seg_end  # absorb rounding into the last word
-    return out
+    return out, "synthesized"
 
 
 def segments_to_lines(

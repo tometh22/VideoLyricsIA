@@ -9,7 +9,9 @@ the four read as one series and still feel like their genre.
 
 Pure ASS composition: no filesystem writes, no audio access. Timing contract
 is the one in lyric_looks: words appear at their sung onset and every exit
-happens inside the line's approved window.
+happens inside the line's approved window. An exit that no longer fits
+shrinks or is dropped. It never pulls a word onto the screen early, and a
+line never stays up past the moment the next line starts.
 """
 from __future__ import annotations
 
@@ -330,18 +332,45 @@ def _line_events(fam: _Family, n: int, tokens: list[str], timings: list[dict],
     words, block = fam.layout(tokens, key)
     onsets = L._word_onsets(timings, start, end)
     ex_s = min(v.exit_s, max(0.10, (end - start) * 0.15), (end - start) * 0.5)
-    exit_at = end - ex_s
-    ex_ms = max(1, int(round(ex_s * 1000)))
+    designed_exit = end - ex_s
     tilt = v.tilt * (1 if n % 2 == 0 else -1)
     org = (f"\\org({_n(block['cx'])},{_n(block['cy'])})\\frz{_n(tilt)}" if tilt else "")
-    events: list[str] = []
     # No word shows before its line's window (the look contract): the first
     # word cannot lead, so it relies on being opaque within ENTER_OPAQUE_MS.
+    # The designed lead is ENTER_LEAD_S and nothing more. A late word keeps
+    # its sung onset; the exit shrinks to the time that is left.
+    appearance: dict[int, float] = {}
     last_on = start
     for wd in words:
         i = wd["i"]
-        on = max(start, last_on, min(onsets[i] - ENTER_LEAD_S, exit_at - 0.06))
+        sung = float(timings[i]["start"])
+        # Sung at or after the visual end: the next line already owns the
+        # screen (or the window is over). Showing it would mean starting it
+        # early. Leave it out.
+        if sung >= end - 1e-4:
+            continue
+        on = max(start, last_on, onsets[i] - ENTER_LEAD_S)
+        if on >= end - 1e-4:
+            continue
+        appearance[i] = on
         last_on = on
+    if not appearance:
+        return []
+    latest_sung = max(float(timings[i]["start"]) for i in appearance)
+    latest_on = max(appearance.values())
+    exit_at = min(end, max(designed_exit, latest_sung, latest_on))
+    # A few milliseconds cannot hold a separate exit. Keep the word up
+    # through the window instead of borrowing time from its onset.
+    hold_through = end - exit_at < 0.025
+    if hold_through:
+        exit_at = end
+    ex_ms = max(1, int(round((end - exit_at) * 1000)))
+    events: list[str] = []
+    for wd in words:
+        i = wd["i"]
+        on = appearance.get(i)
+        if on is None:
+            continue
         text = A._ass_escape(tokens[i])
         face = fam.face(wd["is_key"], wd["fs"]) + fam.halo
         enter, settle = _enter(fam, wd, n, org)
@@ -350,12 +379,19 @@ def _line_events(fam: _Family, n: int, tokens: list[str], timings: list[dict],
             beat = L._beat_pulse(beats, on, exit_at, settle, 110)
         elif wd["is_key"] and beats and v.beat == "shake" and not tilt:
             beat = L._beat_shake(beats, on, exit_at, settle, n)
+        if hold_through:
+            events.append(L._dialogue(2, on, end, "{\\an5\\q2" + face + enter + beat + "}" + text))
+            continue
         events.append(L._dialogue(2, on, exit_at, "{\\an5\\q2" + face + enter + beat + "}" + text))
         events.append(L._dialogue(2, exit_at, end,
                                   "{\\an5\\q2" + face + _exit(fam, wd, n, block, org, ex_ms) + "}" + text))
-    if key is not None:
-        events.extend(_stroke_events(fam, block, org, max(start, min(onsets[key] + 0.04, exit_at - 0.05)),
-                                     exit_at, end, n))
+    if key is not None and key in appearance:
+        stroke_on = max(start, min(onsets[key] + 0.04, max(start, exit_at - 0.05)))
+        # The stroke follows the key word. It does not start before that
+        # word is on screen.
+        stroke_on = max(stroke_on, appearance[key])
+        if exit_at - stroke_on >= 0.02:
+            events.extend(_stroke_events(fam, block, org, stroke_on, exit_at, end, n))
     return events
 
 
@@ -387,7 +423,10 @@ def build_events(look: L.Look, lines: list, *, width: int, height: int, duration
     for n, (seg, display, start, end) in enumerate(ordered):
         until = end
         if n + 1 < len(ordered) and ordered[n + 1][2] < end:
-            until = max(start + 0.25, ordered[n + 1][2])
+            # One line on screen at a time. Cutting a line short of 250 ms
+            # is allowed; extending it past the next line's start is not.
+            next_start = float(ordered[n + 1][2])
+            until = next_start if next_start > start else start
         shown.append((seg, display, start, end, until))
     phrase: list[float] | None = None
     for _seg, _display, start, _end, until in shown:
