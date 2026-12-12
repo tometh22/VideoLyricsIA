@@ -632,6 +632,9 @@ def ensure_document(db: Session, job_id: str, tenant_id: str, segments: list[dic
             db, document, revision, normalized, job.user_id, initial_reason,
             provenance=initial_provenance,
         )
+    _observe_quality_gate(
+        db, job, document, initial_reason, None, normalized, document.revision,
+    )
     return document
 
 
@@ -714,6 +717,11 @@ def get_or_create_document(
         document.updated_at = now_utc()
         job.segments_json = job_segments
         job.segments_revision = target_revision
+    if document.current_segments != document_segments:
+        _observe_quality_gate(
+            db, job, document, "migration", document_segments,
+            document.current_segments, document.revision,
+        )
     if segments is None:
         return document
     return document
@@ -2041,6 +2049,19 @@ def rebase_operator_suggestions_after_manual_edit(
     return decisions
 
 
+def _observe_quality_gate(db, job, document, reason, previous, current, revision) -> None:
+    """Shadow lyric gate. Never blocks or rewrites the save."""
+    try:
+        from quality_gate_editor import observe_editor_checkpoint
+        observe_editor_checkpoint(
+            db, job, document=document, reason=reason,
+            previous_segments=previous, segments=current,
+            revision=int(revision or 0),
+        )
+    except Exception:
+        return
+
+
 def save_document(
     db: Session,
     job: Job,
@@ -2100,6 +2121,10 @@ def save_document(
                 )
                 _prune_versions(db, document)
                 db.flush()
+            _observe_quality_gate(
+                db, job, document, reason, document.current_segments,
+                normalized, document.revision,
+            )
             return document, version, False
         raise RuntimeError("editor_revision_conflict")
     if document.current_segments == normalized:
@@ -2111,6 +2136,10 @@ def save_document(
             )
             _prune_versions(db, document)
         db.flush()
+        _observe_quality_gate(
+            db, job, document, reason, document.current_segments,
+            normalized, document.revision,
+        )
         return document, version, False
     if reason in {"draft", "autosave", "manual"} and not render_relevant_lyric_changed(
         document.current_segments, normalized,
@@ -2121,10 +2150,15 @@ def save_document(
         # re-render and do not move the video back to QC".
         # Keep the checkpoint at this revision aligned. The next autosave
         # compares it byte for byte, and approval freezes that same row.
+        metadata_previous = [dict(item) for item in (document.current_segments or [])]
         document.current_segments = normalized
         job.segments_json = normalized
         _align_checkpoint_metadata(db, document, normalized)
         db.flush()
+        _observe_quality_gate(
+            db, job, document, reason, metadata_previous, normalized,
+            document.revision,
+        )
         return document, None, False
     previous_segments = [dict(item) for item in (document.current_segments or [])]
     previous_revision = int(document.revision or 0)
@@ -2196,6 +2230,10 @@ def save_document(
         )
         _prune_versions(db, document)
     db.flush()
+    _observe_quality_gate(
+        db, job, document, reason, previous_segments, normalized,
+        document.revision,
+    )
     return document, version, True
 
 
@@ -2468,6 +2506,10 @@ def approve_document(
     job.segments_json = deepcopy(document.current_segments)
     job.segments_revision = document.revision
     db.flush()
+    _observe_quality_gate(
+        db, job, document, "approve", document.original_segments,
+        document.current_segments, document.revision,
+    )
     return document, version
 
 

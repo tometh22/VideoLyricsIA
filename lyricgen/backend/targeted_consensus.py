@@ -1028,6 +1028,123 @@ def _max_targeted_windows() -> int:
     return min(64, _env_int("TARGETED_CONSENSUS_MAX_WINDOWS", 3))
 
 
+_WINDOW_PRIORITY = {
+    "voiced_gap": 0, "uncovered_asr": 1,
+    "independent_uncovered_asr": 1,
+    "acoustic_cardinality_disagreement": 1,
+    "ctc_short_repeated_motif": 1,
+    "live_lexical_unverified": 2,
+    "live_structural_disagreement": 2,
+    "independent_text_mismatch": 3, "text_mismatch": 4,
+}
+# Structural disagreements need the refrain. Other reasons are more useful
+# as a short clip than as a slice of the whole song.
+_REASON_SPAN_CAP_S = {
+    "text_mismatch": 12.0,
+    "independent_text_mismatch": 12.0,
+    "live_lexical_unverified": 12.0,
+    "uncovered_asr": 16.0,
+    "independent_uncovered_asr": 16.0,
+    "voiced_gap": 16.0,
+    "ctc_short_repeated_motif": 16.0,
+    "acoustic_cardinality_disagreement": 24.0,
+    "live_structural_disagreement": 45.0,
+}
+
+
+def _window_reasons(window: dict) -> list[str]:
+    reasons = window.get("reasons")
+    if isinstance(reasons, (list, tuple, set)) and reasons:
+        return [str(reason) for reason in reasons if reason]
+    if window.get("reason"):
+        return [str(window.get("reason"))]
+    return []
+
+
+def _span_cap_s(window: dict, max_clip_s: float) -> float:
+    reasons = _window_reasons(window)
+    if not reasons:
+        cap = 12.0
+    else:
+        cap = max(_REASON_SPAN_CAP_S.get(reason, 12.0) for reason in reasons)
+    return min(max_clip_s, cap)
+
+
+def _narrow_window(window: dict, cap_s: float, *, commit: bool = False) -> dict:
+    """Shorten one window toward its core. When ``commit`` is set, the
+    parent tile is marked incomplete so a shorter listen cannot count as
+    full coverage."""
+    start, end = _f(window.get("start")), _f(window.get("end"))
+    duration = max(0.0, end - start)
+    if duration <= cap_s + 1e-6:
+        return window
+    anchor = _f(window.get("core_start"), start)
+    narrowed = dict(window)
+    narrowed["original_start"] = start
+    narrowed["original_end"] = end
+    narrowed["start"] = round(anchor, 3)
+    narrowed["end"] = round(min(end, anchor + cap_s), 3)
+    narrowed["analysis_narrowed"] = True
+    narrowed["coverage_complete"] = False
+    if commit:
+        window["coverage_complete"] = False
+        window["analysis_narrowed"] = True
+    return narrowed
+
+
+def _window_rank(window: dict) -> tuple:
+    reasons = _window_reasons(window)
+    priority = min((_WINDOW_PRIORITY.get(reason, 9) for reason in reasons), default=9)
+    duration = max(0.0, _f(window.get("end")) - _f(window.get("start")))
+    return (priority, duration, _f(window.get("start")))
+
+
+def select_actionable_windows(windows: list[dict], *, max_windows: int,
+                              max_billed_s: float,
+                              max_clip_s: float) -> tuple[list[dict], dict]:
+    """Top-K shorter, higher-signal windows inside the existing budget.
+
+    Does not raise ``max_windows`` or ``max_billed_s``. A window that does
+    not fit is skipped instead of consuming a slot, so a later short window
+    can still be heard. Base cost matches the stem+mix pair (2x duration).
+    """
+    ranked = sorted(
+        (item for item in (windows or []) if isinstance(item, dict)),
+        key=_window_rank,
+    )
+    selected: list[dict] = []
+    billed = 0.0
+    skipped_budget = 0
+    skipped_unbounded = 0
+    for window in ranked:
+        if len(selected) >= max(0, int(max_windows)):
+            break
+        cap = _span_cap_s(window, max_clip_s)
+        chosen = _narrow_window(window, cap)
+        duration = max(0.0, _f(chosen.get("end")) - _f(chosen.get("start")))
+        if duration <= 0:
+            continue
+        if duration > max_clip_s + 1e-6:
+            skipped_unbounded += 1
+            continue
+        base_cost = 2 * duration
+        if billed + base_cost > max_billed_s:
+            skipped_budget += 1
+            continue
+        if chosen is not window:
+            chosen = _narrow_window(window, cap, commit=True)
+        selected.append(chosen)
+        billed += base_cost
+    return selected, {
+        "selection_policy": "top_k_short_high_signal",
+        "windows_ranked": len(ranked),
+        "windows_selected": len(selected),
+        "windows_skipped_budget": skipped_budget,
+        "windows_skipped_unbounded": skipped_unbounded,
+        "selected_billed_seconds": round(billed, 2),
+    }
+
+
 def reprocess(result: dict, audio_path: str, windows: list[dict], *,
               language: str = "", job_id: str = "",
               transcribe_fn=None, gemini_fn=None,
@@ -1145,15 +1262,7 @@ def reprocess(result: dict, audio_path: str, windows: list[dict], *,
         if gemini_fn is None:
             gemini_fn = _transcribe_gemini_events
 
-        priority = {
-            "voiced_gap": 0, "uncovered_asr": 1,
-            "independent_uncovered_asr": 1,
-            "acoustic_cardinality_disagreement": 1,
-            "ctc_short_repeated_motif": 1,
-            "live_lexical_unverified": 2,
-            "live_structural_disagreement": 2,
-            "independent_text_mismatch": 3, "text_mismatch": 4,
-        }
+        priority = _WINDOW_PRIORITY
         from quality_windows import parent_coverage, tile_unsafe_windows
         already_tiled = all(
             isinstance(item, dict) and item.get("parent_window_id")
@@ -1190,15 +1299,30 @@ def reprocess(result: dict, audio_path: str, windows: list[dict], *,
             bool(item.get("analysis_truncated"))
             for item in prepared_windows
         )
-        ordered_windows = sorted(
-            prepared_windows,
-            key=lambda item: min(
-                (priority.get(reason, 9) for reason in (item.get("reasons") or [])),
-                default=9,
-            ),
-        )
+        from quality_rollout import detector_enabled
+        if detector_enabled("A-WINDOWS"):
+            ordered_windows, selection_meta = select_actionable_windows(
+                prepared_windows, max_windows=max_windows,
+                max_billed_s=max_billed_s, max_clip_s=max_clip_s,
+            )
+            stats.update(selection_meta)
+            if selection_meta.get("windows_skipped_budget"):
+                stats["declined"].append("cost_budget")
+                stats["declined"].append("cost_budget_base_views")
+            if selection_meta.get("windows_skipped_unbounded"):
+                stats["declined"].append("invalid_unbounded_tile")
+        else:
+            ordered_windows = sorted(
+                prepared_windows,
+                key=lambda item: min(
+                    (priority.get(reason, 9) for reason in (item.get("reasons") or [])),
+                    default=9,
+                ),
+            )[:max_windows]
+            stats["selection_policy"] = "legacy_priority_slice"
+            stats["windows_selected"] = len(ordered_windows)
         processed_tile_ids: set[str] = set()
-        for window in ordered_windows[:max_windows]:
+        for window in ordered_windows:
             if time.monotonic() - started_at >= hard_deadline_s:
                 stats["declined"].append("stage_deadline")
                 break
@@ -1861,6 +1985,16 @@ def reprocess(result: dict, audio_path: str, windows: list[dict], *,
         )
         # Demucs/compute/storage still require allocation/reconciliation.
         stats["cost_complete"] = False
+        processed_windows = int(stats.get("windows_processed") or 0)
+        effects = (
+            int(stats.get("lines_replaced") or 0)
+            + int(stats.get("lines_inserted") or 0)
+            + int(stats.get("lines_suggested") or 0)
+        )
+        stats["resolution_rate"] = (
+            round(min(1.0, effects / processed_windows), 4)
+            if processed_windows else None
+        )
         output = dict(result)
         output["segments"] = sorted(segments, key=lambda s: _f(s.get("start")))
         output.setdefault("postpass_stats", {})["targeted_consensus"] = stats

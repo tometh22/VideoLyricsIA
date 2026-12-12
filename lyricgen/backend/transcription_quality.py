@@ -587,13 +587,44 @@ def evaluate(segments: list[dict], coverage: dict | None, *,
         "audio_coverage", "uncovered_seconds", "text_mismatches",
         "voiced_gap_s",
     }
-    evidence_available = (
-        isinstance(coverage, dict)
-        and required_evidence.issubset(coverage)
-        and all(math.isfinite(_f(coverage.get(key), float("nan")))
+    raw_coverage = coverage if isinstance(coverage, dict) else {}
+    explicit_status = str(raw_coverage.get("evidence_status") or "")
+    measured = (
+        bool(raw_coverage)
+        and required_evidence.issubset(raw_coverage)
+        and all(math.isfinite(_f(raw_coverage.get(key), float("nan")))
                 for key in required_evidence)
+        and explicit_status not in {"not_evaluated", "error"}
     )
-    coverage = coverage or {}
+    if explicit_status == "error":
+        evidence_gate_state = "ERROR"
+        evidence_reason = str(
+            raw_coverage.get("evidence_reason") or "coverage_measurement_failed"
+        )
+    elif not measured:
+        evidence_gate_state = "NOT_EVALUATED"
+        evidence_reason = str(
+            raw_coverage.get("evidence_reason") or "coverage_metrics_missing"
+        )
+    else:
+        evidence_gate_state = "AVAILABLE"
+        evidence_reason = None
+    voiced_gaps_measured = raw_coverage.get("voiced_gaps_measured")
+    if voiced_gaps_measured is None and measured:
+        voiced_gaps_measured = raw_coverage.get("voiced_coverage") is not None
+    # Incomplete or explicitly unevaluated payloads must not be scored as if
+    # the missing numbers were a real coverage rate. Legacy ``decision`` still
+    # becomes review_required via quality_evidence_unavailable, which keeps
+    # render and delivery policy unchanged. The v1 gate reads
+    # ``evidence_evaluation`` and does not treat this as a measured lyric risk.
+    evidence_available = measured
+    if measured:
+        coverage = {
+            key: value for key, value in raw_coverage.items()
+            if key not in {"evidence_status", "evidence_reason", "voiced_gaps_measured"}
+        }
+    else:
+        coverage = {}
     resolved_reason_counts = resolved_reason_counts or {}
     timeline = timeline_issues(segments)
     reasons: list[dict] = []
@@ -975,6 +1006,11 @@ def evaluate(segments: list[dict], coverage: dict | None, *,
         "evidence_lineage": evidence_lineage,
         "lyric_observation": build_lyric_observation(segments),
         "segments_hash": segments_hash(segments),
+        "evidence_evaluation": {
+            "state": evidence_gate_state,
+            "reason": evidence_reason,
+            "voiced_gaps_measured": bool(voiced_gaps_measured),
+        },
         **runtime_identity(),
     }
 
