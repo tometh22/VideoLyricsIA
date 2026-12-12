@@ -191,6 +191,15 @@ def _extract_frame(video, second, dest):
     ], check=True)
 
 
+def extract_frame(video, second, dest):
+    """Grab one frame from an already-rendered video.
+
+    Gate C and the golden harness share this call. It only reads ``video``
+    and writes a single image; it does not re-encode or render a new asset.
+    """
+    _extract_frame(video, second, dest)
+
+
 def _mean_abs_diff(path_a, path_b) -> float:
     from PIL import Image, ImageChops, ImageStat
     a = Image.open(path_a).convert("RGB")

@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   changeRequestAdminPath,
   parseChangeRequestEditContext,
+  qualityGateShadowVisible,
+  readOnlyQualityGateView,
   recoverChangeRequestEditContext,
 } from "./changeRequestEditFlow.js";
 
@@ -72,5 +74,86 @@ describe("legacy request-only links", () => {
     const { request, result } = recover(proposal, 200, "?change_request_id=85&proposal_id=bad%2Fid");
     await expect(result).rejects.toThrow("invalid_change_request_context");
     expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe("read-only shadow quality gate", () => {
+  const gate = {
+    schema: "genly.quality_gate.v1",
+    state: "REVIEW",
+    blocking: false,
+    incremental_cost_usd: 0,
+    items: [
+      {
+        state: "REVIEW", gate: "C", category: "visual", reason_code: "clipped_or_offscreen_text",
+        start_ms: 80000, end_ms: 83000, severity: "review", recommended_action: "review frame 1:20",
+      },
+      { state: "NOT_EVALUATED", reason_code: "asset_missing", category: "visual" },
+    ],
+  };
+
+  it("stays hidden until the feature flag is on", () => {
+    expect(qualityGateShadowVisible({ VITE_QUALITY_GATE_SHADOW_VISIBLE: "" })).toBe(false);
+    expect(readOnlyQualityGateView({ delivery_qc: { quality_gate: gate } })).toBeNull();
+    expect(readOnlyQualityGateView(
+      { delivery_qc: { quality_gate: gate } },
+      { env: { VITE_QUALITY_GATE_SHADOW_VISIBLE: "1" } },
+    )).not.toBeNull();
+  });
+
+  it("copies a read-only summary and does not turn gaps into a pass", () => {
+    const source = { job: { delivery_qc: { quality_gate: gate } } };
+    const view = readOnlyQualityGateView(source, { enabled: true });
+    expect(view.readOnly).toBe(true);
+    expect(view.shadow).toBe(true);
+    expect(view.state).toBe("REVIEW");
+    expect(view.items).toHaveLength(2);
+    expect(view.items[0]).toMatchObject({
+      readOnly: true,
+      state: "REVIEW",
+      reasonCode: "clipped_or_offscreen_text",
+      label: "Texto recortado o fuera de cuadro",
+      startMs: 80000,
+      recommendedAction: "review frame 1:20",
+    });
+    expect(view.items[1].state).toBe("NOT_EVALUATED");
+    expect(view.incrementalCostUsd).toBe(0);
+    expect(view.approve).toBeUndefined();
+    expect(view.publish).toBeUndefined();
+    expect(view.items[0].apply).toBeUndefined();
+    view.items[0].state = "PASS";
+    expect(source.job.delivery_qc.quality_gate.items[0].state).toBe("REVIEW");
+  });
+
+  it("keeps ERROR and an empty PASS from looking successful", () => {
+    expect(readOnlyQualityGateView(
+      { transcription_quality: { quality_gate: { schema: "genly.quality_gate.v1", state: "ERROR", items: [
+        { state: "PASS", reason_code: "visual_pass" },
+      ] } } },
+      { enabled: true },
+    ).state).toBe("ERROR");
+    expect(readOnlyQualityGateView(
+      { quality_gate: { schema: "genly.quality_gate.v1", state: "PASS", items: [] } },
+      { enabled: true },
+    ).state).toBe("NOT_EVALUATED");
+    expect(readOnlyQualityGateView(
+      { quality_gate: { schema: "genly.quality_gate.v1", state: "NOT_EVALUATED", items: [
+        { state: "PASS", reason_code: "timing_pass" },
+      ] } },
+      { enabled: true },
+    ).state).toBe("NOT_EVALUATED");
+    expect(readOnlyQualityGateView({ delivery_qc: {} }, { enabled: true })).toMatchObject({
+      state: "NOT_EVALUATED",
+      reason: "not_in_payload",
+      readOnly: true,
+    });
+  });
+
+  it("does not change the existing edit-link contract", () => {
+    expect(parseChangeRequestEditContext("?change_request_id=42&proposal_id=abc")).toEqual({
+      changeRequestId: 42, proposalId: "abc",
+    });
+    expect(changeRequestAdminPath({ changeRequestId: 42, proposalId: "abc" }, "submitted"))
+      .toBe("/admin?section=cambios&change_request_id=42&render_submitted=1");
   });
 });
