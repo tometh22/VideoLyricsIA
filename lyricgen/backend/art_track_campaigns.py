@@ -908,7 +908,7 @@ def create_delivery_batch(campaign_id: str, body: DeliveryCreate, current_user: 
         override=body.lyrics_override, reason=body.lyrics_override_reason or "",
         background_override=body.background_override,
         background_reason=body.background_override_reason or "",
-        job_ids=lyrics_scope, path="batch",
+        job_ids=lyrics_scope, background_job_ids=None, path="batch",
     )
     if quality_split["blocked"]:
         blocked_ids = {entry["job_id"] for entry in quality_split["blocked"]}

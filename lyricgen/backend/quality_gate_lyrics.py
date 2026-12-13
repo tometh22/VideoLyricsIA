@@ -106,14 +106,15 @@ def enforce_publication(db, job, user: dict | None, *, override: bool = False,
     # excuses a sensitive background, and the other way around.
     if (lyrics_blocked and not override) or (background_blocked and not background_override):
         raise OfficialLyricsBlocked(_detail(view))
+    recorded = []
     if lyrics_blocked:
         reason = str(override_reason or "").strip()
         if not reason:
             raise OfficialLyricsBlocked(_reason_required("official_lyrics"), status_code=422)
-        _record_override(
+        recorded.append(_record_override(
             db, job, user, reason=reason, path=path, scope="official_lyrics",
             item_keys=view["official_lyrics"]["blocking_keys"],
-        )
+        ))
     if background_blocked:
         reason = str(background_override_reason or "").strip()
         if not reason:
@@ -122,11 +123,13 @@ def enforce_publication(db, job, user: dict | None, *, override: bool = False,
             f"background|{view['background'].get('asset_hash')}|{item.get('reason_code')}"
             for item in view["background"].get("alerts") or []
         ]
-        _record_override(
+        recorded.append(_record_override(
             db, job, user, reason=reason, path=path, scope="sensitive_background",
             item_keys=keys,
-        )
-    return publication_view(job, scan_background=False, vision=vision, loader=loader)
+        ))
+    released = publication_view(job, scan_background=False, vision=vision, loader=loader)
+    released["recorded_overrides"] = [row for row in recorded if row]
+    return released
 
 
 def raise_http(exc: OfficialLyricsBlocked):
@@ -136,7 +139,8 @@ def raise_http(exc: OfficialLyricsBlocked):
 
 def split_jobs(db, jobs: list, user: dict | None, *, override: bool, reason: str,
                background_override: bool, background_reason: str,
-               job_ids: set[str] | None, path: str, scan_budget: int | None = None) -> dict:
+               job_ids: set[str] | None, path: str, scan_budget: int | None = None,
+               background_job_ids: set[str] | None = None) -> dict:
     """Split a batch into songs that may go out and songs that must stay back."""
     from quality_gate_background import background_mode
     budget = _scan_budget() if scan_budget is None else max(0, int(scan_budget))
@@ -169,12 +173,15 @@ def split_jobs(db, jobs: list, user: dict | None, *, override: bool, reason: str
                 })
         if not view["blocked"]:
             continue
-        selected = job_ids is None or getattr(job, "job_id", None) in job_ids
+        job_id = getattr(job, "job_id", None)
+        # Cada alcance elige sus canciones. La lista de la letra no limita el fondo.
+        lyrics_selected = job_ids is None or job_id in job_ids
+        background_selected = background_job_ids is None or job_id in background_job_ids
         lyrics_ok = not view["official_lyrics"]["blocked"] or (
-            override and selected and str(reason or "").strip()
+            override and lyrics_selected and str(reason or "").strip()
         )
         background_ok = not view["background"].get("blocked") or (
-            background_override and selected and str(background_reason or "").strip()
+            background_override and background_selected and str(background_reason or "").strip()
         )
         if lyrics_ok and background_ok and (override or background_override):
             try:
@@ -493,8 +500,9 @@ def _record_override(db, job, user, *, reason: str, path: str, scope: str,
     })
     quality["quality_gate_overrides"] = rows[-50:]
     job.transcription_quality = quality
+    row = rows[-1]
     if db is None:
-        return
+        return row
     from database import ProductEvent
 
     db.add(ProductEvent(
@@ -513,6 +521,56 @@ def _record_override(db, job, user, *, reason: str, path: str, scope: str,
             "editor_revision": int(getattr(job, "segments_revision", 0) or 0),
         },
     ))
+    return row
+
+
+def replay_overrides(db, job, rows) -> None:
+    """Write overrides again after a rollback discarded the first copy.
+
+    The publish path rolls the session back to check storage without holding
+    the transaction. The reason, who and when have to survive that and land
+    with the successful publication.
+    """
+    pending = [dict(row) for row in (rows or []) if isinstance(row, dict) and row.get("item_keys")]
+    if not pending:
+        return
+    quality = dict(getattr(job, "transcription_quality", None) or {})
+    existing = [
+        dict(row) for row in (quality.get("quality_gate_overrides") or [])
+        if isinstance(row, dict)
+    ]
+    known = {
+        (row.get("scope"), row.get("reason"), tuple(row.get("item_keys") or []))
+        for row in existing
+    }
+    from database import ProductEvent
+
+    for row in pending:
+        identity = (row.get("scope"), row.get("reason"), tuple(row.get("item_keys") or []))
+        if identity in known:
+            continue
+        existing.append(row)
+        known.add(identity)
+        user_id = row.get("user_id")
+        db.add(ProductEvent(
+            tenant_id=str(getattr(job, "tenant_id", "") or "unknown")[:100],
+            user_id=user_id if isinstance(user_id, int) else None,
+            job_id=str(getattr(job, "job_id", "") or "")[:12] or None,
+            name=OVERRIDE_EVENT,
+            occurred_at=datetime.now(timezone.utc),
+            properties={
+                "schema": "genly.quality_gate.override.v1",
+                "scope": row.get("scope"),
+                "reason": str(row.get("reason") or "")[:1000],
+                "user_id": user_id,
+                "path": str(row.get("path") or "")[:40],
+                "item_keys": list(row.get("item_keys") or [])[:32],
+                "editor_revision": row.get("editor_revision"),
+                "replayed_after_rollback": True,
+            },
+        ))
+    quality["quality_gate_overrides"] = existing[-50:]
+    job.transcription_quality = quality
 
 
 def _public_item(item: dict) -> dict:

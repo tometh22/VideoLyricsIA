@@ -327,6 +327,82 @@ def test_background_detector_alerts_caches_and_never_passes_on_failure(monkeypat
     assert "sensitive_background" in scopes
 
 
+def test_scan_metadata_does_not_change_the_qc_fingerprint():
+    from delivery_qc_runtime import delivery_qc_source_fingerprint
+
+    job = _job()
+    before = delivery_qc_source_fingerprint(job)
+    quality = dict(job.transcription_quality)
+    quality["background_sensitivity_cache"] = {"ab" * 32: {"state": "PASS"}}
+    quality["quality_gate_background"] = {"state": "REVIEW"}
+    quality["quality_gate_overrides"] = [{"reason": "el cliente lo pidió", "scope": "official_lyrics"}]
+    job.transcription_quality = quality
+    assert delivery_qc_source_fingerprint(job) == before
+
+
+def test_background_override_is_not_limited_to_the_lyrics_selection(monkeypatch):
+    _staging(monkeypatch)
+    monkeypatch.setenv("QUALITY_GATE_BACKGROUND_MODE", "enforce")
+    digest = "cd" * 32
+    lyrics_job = _job()
+    clean = _job(
+        job_id="cr510libre",
+        song_title="Libre",
+        bg_r2_key_cached="backgrounds/libre.jpg",
+        segments_json=[
+            {"start": 1.0, "end": 4.0, "text": PHRASE},
+            {"start": 10.0, "end": 14.0, "text": CHORUS},
+            {"start": 20.0, "end": 24.0, "text": CHORUS},
+        ],
+    )
+    clean.transcription_quality = {
+        **clean.transcription_quality,
+        "background_sensitivity_cache": {
+            "key:backgrounds/libre.jpg": digest,
+            digest: {
+                "state": "REVIEW",
+                "asset_hash": f"sha256:{digest}",
+                "alerts": [{
+                    "state": "REVIEW",
+                    "reason_code": "sensitive_background_violence",
+                    "message": "El fondo muestra sangre o violencia.",
+                }],
+                "incremental_cost_usd": 0.001,
+            },
+        },
+    }
+    released = lyrics.split_jobs(
+        _Ledger(), [lyrics_job, clean], {"id": 7},
+        override=True, reason="la letra ya fue revisada",
+        background_override=True, background_reason="el cliente eligió esa imagen",
+        job_ids={lyrics_job.job_id}, background_job_ids=None,
+        path="batch", scan_budget=0,
+    )
+    assert released["blocked"] == []
+    assert {lyrics_job.job_id, clean.job_id} <= set(released["overrides"])
+
+
+def test_replay_writes_the_override_again_after_a_rollback(monkeypatch):
+    _staging(monkeypatch)
+    _silence_background(monkeypatch)
+    job = _job()
+    first = _Ledger()
+    decision = lyrics.enforce_publication(
+        first, job, {"id": 42}, override=True, override_reason="UMG pidió esta versión", path="publish",
+    )
+    fresh = _job()
+    second = _Ledger()
+    lyrics.replay_overrides(second, fresh, decision["recorded_overrides"])
+    assert fresh.transcription_quality["quality_gate_overrides"][-1]["reason"] == "UMG pidió esta versión"
+    assert second.rows[-1].name == lyrics.OVERRIDE_EVENT
+    assert second.rows[-1].properties["replayed_after_rollback"] is True
+    publish = Path(__file__).resolve().parents[1].joinpath("main.py").read_text()
+    body = publish.split("def admin_create_delivery_from_job(", 1)[1].split("\ndef ", 1)[0]
+    replay_at = body.index("replay_overrides")
+    rollback_at = body.rindex("db.rollback()", 0, replay_at)
+    assert body.index("preflight_keys") < rollback_at < replay_at
+
+
 def test_background_without_an_asset_is_not_a_pass(monkeypatch):
     monkeypatch.setenv("QUALITY_GATE_BACKGROUND_MODE", "enforce")
     view = background.preview_job(_job())

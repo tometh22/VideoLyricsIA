@@ -21849,6 +21849,9 @@ def admin_create_delivery_from_job(
         })
     job = (db.query(Job).filter(Job.job_id == job_id)
            .populate_existing().with_for_update().first())
+    if job is not None and _lyrics_decision.get("recorded_overrides"):
+        from quality_gate_lyrics import replay_overrides
+        replay_overrides(db, job, _lyrics_decision["recorded_overrides"])
     if job is None or expected_preflight != (
             delivery_freshness.render_fingerprint(job), job.segments_revision,
             job.status, job.approved_at, json.dumps(job.umg_spec, sort_keys=True)):
