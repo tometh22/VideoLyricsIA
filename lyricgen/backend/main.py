@@ -13064,6 +13064,13 @@ class ApproveJobRequest(BaseModel):
     # normal approval flow and always records the reason in the audit log.
     admin_override: bool = False
     override_reason: str = Field(default="", max_length=500)
+    # Official-lyrics enforce: publish anyway, with a mandatory reason that
+    # is stored on the job and in the quality-gate ledger. Does not skip
+    # delivery QC or the language review.
+    lyrics_override: bool = False
+    lyrics_override_reason: str = Field(default="", max_length=1000)
+    background_override: bool = False
+    background_override_reason: str = Field(default="", max_length=1000)
 
 
 class DeliveryQCIssueDecisionRequest(BaseModel):
@@ -13387,6 +13394,19 @@ async def approve_job(
                 },
             )
 
+    from quality_gate_lyrics import OfficialLyricsBlocked, enforce_publication, raise_http
+    try:
+        _lyrics_decision = enforce_publication(
+            db, job, current_user,
+            override=bool(body.lyrics_override),
+            override_reason=body.lyrics_override_reason,
+            background_override=bool(body.background_override),
+            background_override_reason=body.background_override_reason,
+            path="approve",
+        )
+    except OfficialLyricsBlocked as exc:
+        raise_http(exc)
+
     # Server-side language/discrepancy gate. Recomputed from persisted segments
     # + reference so an old or hand-rolled client cannot approve output that
     # diverges from its own audio-derived reference (e.g. a chorus decoded in
@@ -13541,7 +13561,10 @@ async def approve_job(
     except Exception:
         pass
 
-    return {"ok": True, "status": "done", "job_id": job_id}
+    return {
+        "ok": True, "status": "done", "job_id": job_id,
+        "quality_gate_warnings": _lyrics_decision.get("warnings") or [],
+    }
 
 
 def _validate_qc_report_preview(report, expected_report_id):
@@ -21618,11 +21641,37 @@ class SendToUMGRequest(BaseModel):
     # abiertos más nuevos que la versión aprobada. Exige motivo; se audita.
     publish_anyway: bool = False
     override_reason: str | None = Field(default=None, max_length=1000)
+    # Letra oficial en enforce, y fondo sensible si ese detector está en enforce.
+    lyrics_override: bool = False
+    lyrics_override_reason: str | None = Field(default=None, max_length=1000)
+    background_override: bool = False
+    background_override_reason: str | None = Field(default=None, max_length=1000)
     # Justificación interna por punto ✘ del pedido que esta publicación cierra.
     change_request_point_overrides: dict[str, str] = Field(default_factory=dict)
     # PUBLISH_REVIEW_SUMMARY=prompt: token del resumen (líneas sin escuchar y
     # avisos sin mirar) que la persona vio antes de "Publicar igual".
     publish_review_token: str | None = Field(default=None, min_length=64, max_length=64)
+
+
+@app.get("/jobs/{job_id}/quality-gate")
+def read_job_quality_gate(
+    job_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """One song's official-lyrics decision and background scan, for the reviewer.
+
+    Scans the chosen background at most once per asset. Does not publish.
+    """
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+    job = db.query(Job).filter(Job.job_id == job_id).first()
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    from quality_gate_lyrics import publication_view
+    view = publication_view(job, scan_background=True)
+    db.commit()
+    return view
 
 
 @app.post("/admin/deliveries/from-job/{job_id}")
@@ -21699,7 +21748,13 @@ def admin_create_delivery_from_job(
             # The existing approval coroutine contains synchronous DB work.
             # Run it on this worker's private loop, not the application loop;
             # all normal quota, QC, tenant and audit gates remain authoritative.
-            asyncio.run(approve_job(job_id, ApproveJobRequest(notes='Corte revisado desde Cambios UMG'), current_user, db))
+            asyncio.run(approve_job(job_id, ApproveJobRequest(
+                notes='Corte revisado desde Cambios UMG',
+                lyrics_override=bool(body.lyrics_override),
+                lyrics_override_reason=body.lyrics_override_reason or '',
+                background_override=bool(body.background_override),
+                background_override_reason=body.background_override_reason or '',
+            ), current_user, db))
             db.expire_all()
             job = db.query(Job).filter(Job.job_id == job_id).with_for_update().first()
             validate_reviewed_cut()
@@ -21739,6 +21794,19 @@ def admin_create_delivery_from_job(
                     "message": "Para publicar igual con pedidos abiertos, escribí el motivo.",
                 })
             _guard_override = (_guard, _reason)
+
+    from quality_gate_lyrics import OfficialLyricsBlocked, enforce_publication, raise_http
+    try:
+        _lyrics_decision = enforce_publication(
+            db, job, current_user,
+            override=bool(body and body.lyrics_override),
+            override_reason=(body.lyrics_override_reason if body else None) or "",
+            background_override=bool(body and body.background_override),
+            background_override_reason=(body.background_override_reason if body else None) or "",
+            path="publish",
+        )
+    except OfficialLyricsBlocked as exc:
+        raise_http(exc)
 
     # The title card already shows the artist/title this job was rendered
     # with: a name UMG asked to write differently cannot reach the portal.
@@ -22146,6 +22214,11 @@ def admin_create_delivery_from_job(
         # operator is never told "the client has it" when the portal shows nothing.
         "client_visibility": delivery.client_visibility or "auto",
         "hidden_from_client": is_hidden_from_client(delivery),
+        "quality_gate_warnings": _lyrics_decision.get("warnings") or [],
+        "quality_gate_alerts": [
+            item for item in (_lyrics_decision.get("alerts") or [])
+            if not _lyrics_decision.get("blocked")
+        ],
     }
 
 

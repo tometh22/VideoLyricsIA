@@ -114,6 +114,13 @@ export function translateBackendError(raw, t) {
     return tr("edit.error_revision_conflict") ||
       "La letra cambió en el servidor mientras editabas. Recargá el editor para traer la última versión y volvé a aplicar tus cambios.";
   }
+  if (raw && typeof raw === "object" && [
+    "official_lyrics_unresolved",
+    "sensitive_background_unresolved",
+    "override_reason_required",
+  ].includes(raw.code)) {
+    return raw.message || "El control de calidad tiene pendientes. Corregilos, o publicá igual con un motivo.";
+  }
   if (raw && typeof raw === "object" && raw.code === "delivery_qc_blocked") {
     return tr("detail.delivery_qc_blocked") ||
       "El preflight de entrega tiene hallazgos pendientes. Actualizá el preflight y resolvé los checks del panel antes de aprobar.";

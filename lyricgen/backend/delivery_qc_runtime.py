@@ -586,6 +586,19 @@ def delivery_gates_off() -> bool:
 
 
 def delivery_readiness_gate(job: Any, report: Mapping[str, Any] | None, *, for_umg_delivery: bool = False) -> dict[str, Any]:
+    """QC readiness plus a read-only official-lyrics / background preview.
+
+    The preview does not change ``blocked``. Publishers call
+    ``quality_gate_lyrics.enforce_publication`` so a QC override cannot skip
+    an unresolved official lyric.
+    """
+    from quality_gate_lyrics import attach_publication_preview
+    return attach_publication_preview(
+        job, _delivery_readiness_core(job, report, for_umg_delivery=for_umg_delivery),
+    )
+
+
+def _delivery_readiness_core(job: Any, report: Mapping[str, Any] | None, *, for_umg_delivery: bool = False) -> dict[str, Any]:
     gates_off = delivery_gates_off_reason()
     if gates_off:
         return {

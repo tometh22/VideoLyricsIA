@@ -483,6 +483,10 @@ export function describePublishError(error) {
     const ids = (detail?.requests || []).map((request) => `#${request.id}`).join(", ");
     return `Hay pedidos abiertos${ids ? ` (${ids})` : ""} más nuevos que la letra aprobada de este video. Corregí y aprobá la letra antes de publicar; si hay que publicar igual, hacelo desde el envío de la campaña indicando el motivo.`;
   }
+  if (has("official_lyrics_unresolved", "sensitive_background_unresolved", "override_reason_required")) {
+    const message = detail && typeof detail === "object" ? detail.message : "";
+    return message || "El control de calidad tiene pendientes. Corregilos, o publicá igual con un motivo.";
+  }
   if (has("change_request_job_mismatch")) {
     return "Este pedido pertenece a otro video. Actualizá la pantalla y abrí el pedido de nuevo.";
   }

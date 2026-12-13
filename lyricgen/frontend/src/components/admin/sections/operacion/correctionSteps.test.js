@@ -267,6 +267,8 @@ describe("describePublishError", () => {
     [err(409, "El corte cambió durante la publicación."), "El video cambió mientras se publicaba. Actualizá y reintentá."],
     [err(403, "Admin only"), /permiso/],
     [err(409, { code: "change_request_newer_than_version", requests: [{ id: 141 }] }), /pedidos abiertos \(#141\) más nuevos que la letra aprobada/],
+    [err(409, { code: "official_lyrics_unresolved", message: "Falta la frase «la misma mujer» (no está en la letra publicada, por eso no hay un tiempo)." }), /Falta la frase «la misma mujer»/],
+    [err(409, { code: "sensitive_background_unresolved", message: "El fondo muestra sangre o violencia." }), /sangre o violencia/],
   ])("traduce %# a un mensaje con qué hacer", (error, expected) => {
     const text = describePublishError(error);
     if (expected instanceof RegExp) expect(text).toMatch(expected);

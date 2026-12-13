@@ -137,6 +137,12 @@ class DeliveryCreate(BaseModel):
     publish_anyway: bool = False
     override_reason: str | None = Field(default=None, max_length=1000)
     override_job_ids: list[str] | None = Field(default=None, max_length=1000)
+    # Letra oficial (enforce) y fondo sensible (si ese detector está en enforce).
+    lyrics_override: bool = False
+    lyrics_override_reason: str | None = Field(default=None, max_length=1000)
+    lyrics_override_job_ids: list[str] | None = Field(default=None, max_length=1000)
+    background_override: bool = False
+    background_override_reason: str | None = Field(default=None, max_length=1000)
     # PUBLISH_REVIEW_SUMMARY=prompt: job_id -> token del resumen (líneas sin
     # escuchar y avisos sin mirar) que se vio antes de "Publicar igual".
     publish_review_tokens: dict[str, str] | None = Field(default=None, max_length=1000)
@@ -667,6 +673,38 @@ def _guard_unavailable() -> HTTPException:
     })
 
 
+def _quality_gate_preview(jobs) -> list[dict]:
+    """Lyrics and cached background findings. No vision call on this read."""
+    from quality_gate_lyrics import publication_view
+    quality = []
+    for job in jobs:
+        try:
+            view = publication_view(job, scan_background=False)
+        except Exception:
+            logger.warning("[DELIVERY] quality gate preview failed for %s", getattr(job, "job_id", None), exc_info=True)
+            continue
+        warnings = [
+            item for item in (view["warnings"] or [])
+            if item.get("reason_code") != "background_not_scanned"
+        ]
+        alerts = list(view["official_lyrics"].get("items") or []) + list(view["background"].get("alerts") or [])
+        # "not scanned yet" is not a finding: the send itself scans the image.
+        if view["blocked"] or warnings or alerts:
+            quality.append({
+                "job_id": job.job_id,
+                "title": job.song_title,
+                "artist": job.artist,
+                "blocked": view["blocked"],
+                "lyrics_blocked": bool(view["official_lyrics"]["blocked"]),
+                "background_blocked": bool(view["background"].get("blocked")),
+                "code": view["code"],
+                "message": view["message"],
+                "items": alerts,
+                "warnings": warnings,
+            })
+    return quality
+
+
 @router.get("/art-track-campaigns/{campaign_id}/deliveries/change-request-guard")
 @router.get("/campaigns/{campaign_id}/deliveries/change-request-guard")
 def delivery_change_request_guard(campaign_id: str, job_ids: str = Query(default="", max_length=20000),
@@ -679,21 +717,23 @@ def delivery_change_request_guard(campaign_id: str, job_ids: str = Query(default
     """
     import change_request_publish_guard as guard
     _require_scope(current_user); campaign = _campaign_for_delivery(db, campaign_id, current_user)
-    if not guard.enabled():
-        return {"enabled": False, "available": True, "blocked": []}
     wanted = [value for value in job_ids.split(",") if value][:1000]
     if campaign.kind == "art_track":
         query = db.query(Job).join(BatchCampaignItem, Job.campaign_item_id == BatchCampaignItem.id).filter(BatchCampaignItem.campaign_id == campaign.id)
     else:
         query = db.query(Job).filter(Job.campaign_id == campaign.id, Job.tenant_id == campaign.tenant_id)
     jobs = query.filter(Job.job_id.in_(wanted or [""])).all()
+    quality = _quality_gate_preview(jobs)
+    if not guard.enabled():
+        return {"enabled": False, "available": True, "blocked": [], "quality_gate": quality}
     try:
         results = guard.evaluate(db, ddb, jobs)
     except Exception:
         logger.warning("[DELIVERY] change-request guard unavailable for campaign %s", campaign.id, exc_info=True)
-        return {"enabled": True, "available": False, "blocked": []}
+        return {"enabled": True, "available": False, "blocked": [], "quality_gate": quality}
     return {"enabled": True, "available": True,
-            "blocked": [_guard_entry(job, results[job.job_id]) for job in jobs if results.get(job.job_id, {}).get("blocked")]}
+            "blocked": [_guard_entry(job, results[job.job_id]) for job in jobs if results.get(job.job_id, {}).get("blocked")],
+            "quality_gate": quality}
 
 
 @router.get("/art-track-campaigns/{campaign_id}/deliveries/publish-review")
@@ -850,6 +890,39 @@ def create_delivery_batch(campaign_id: str, body: DeliveryCreate, current_user: 
     if not candidates:
         code = "no_approved_art_tracks" if campaign.kind == "art_track" else "no_approved_videos"
         raise HTTPException(status_code=409, detail={"code": code})
+    from quality_gate_lyrics import OfficialLyricsBlocked, raise_http, split_jobs
+    if body.lyrics_override and not (body.lyrics_override_reason or "").strip():
+        raise_http(OfficialLyricsBlocked({
+            "code": "override_reason_required",
+            "message": "Para publicar igual con pendientes de letra oficial, escribí el motivo.",
+        }, status_code=422))
+    if body.background_override and not (body.background_override_reason or "").strip():
+        raise_http(OfficialLyricsBlocked({
+            "code": "override_reason_required",
+            "message": "Para publicar igual un fondo marcado, escribí el motivo.",
+            "scope": "sensitive_background",
+        }, status_code=422))
+    lyrics_scope = set(body.lyrics_override_job_ids) if body.lyrics_override_job_ids is not None else None
+    quality_split = split_jobs(
+        db, [job for _item, job in candidates], current_user,
+        override=body.lyrics_override, reason=body.lyrics_override_reason or "",
+        background_override=body.background_override,
+        background_reason=body.background_override_reason or "",
+        job_ids=lyrics_scope, path="batch",
+    )
+    if quality_split["blocked"]:
+        blocked_ids = {entry["job_id"] for entry in quality_split["blocked"]}
+        candidates = [(item, job) for item, job in candidates if job.job_id not in blocked_ids]
+        if body.resolve_requests:
+            body = body.model_copy(update={"resolve_requests": {
+                job_id: ids for job_id, ids in body.resolve_requests.items() if job_id not in blocked_ids}})
+        if not candidates:
+            raise HTTPException(status_code=409, detail={
+                "code": "official_lyrics_unresolved",
+                "message": "Todas las canciones elegidas tienen pendientes del control de calidad. Corregilas, o publicá igual con un motivo.",
+                "blocked": quality_split["blocked"],
+                "warnings": quality_split["warnings"],
+            })
     # Regla de versión (CHANGE_REQUEST_PUBLISH_GUARD_ENABLED): se frena por
     # canción; las demás siguen. Si no queda ninguna, el envío no se crea.
     guard_blocked, guard_overrides = _apply_publish_guard(db, ddb, candidates, body)
@@ -891,6 +964,8 @@ def create_delivery_batch(campaign_id: str, body: DeliveryCreate, current_user: 
             db.add(guard.override_audit(current_user["id"], job, result, reason, "campaign_bulk",
                                         campaign_id=campaign.id, delivery_batch_id=operation.id,
                                         portal_id=destination))
+    for job_id, override in quality_split["overrides"].items():
+        intents[job_id] = {**(intents.get(job_id) or {}), "lyrics_gate_override": override}
     for row in publish_review.audit_entries(
             current_user["id"], review_decision, review_tokens, "campaign_bulk",
             job_ids=[job.job_id for _item, job in candidates],
@@ -906,6 +981,12 @@ def create_delivery_batch(campaign_id: str, body: DeliveryCreate, current_user: 
     content = {"operation_id": operation.id, "status": operation.status, "destination_portal": destination, "hostname": DESTINATIONS[destination], "total_count": operation.total_count, "scheduled": scheduled}
     if guard_blocked or guard_overrides:
         content.update(blocked_by_change_request=guard_blocked, publish_guard_overrides=sorted(guard_overrides))
+    if quality_split["blocked"] or quality_split["warnings"] or quality_split["overrides"]:
+        content.update(
+            blocked_by_quality_gate=quality_split["blocked"],
+            quality_gate_warnings=quality_split["warnings"],
+            quality_gate_overrides=sorted(quality_split["overrides"]),
+        )
     return JSONResponse(status_code=202, content=content)
 
 
@@ -951,7 +1032,11 @@ def get_delivery_batch(operation_id: str, current_user: dict = Depends(get_curre
 # integrate the portal contract) or a new approval, not another attempt.
 # change_request_newer_than_version: hace falta una aprobación nueva (que
 # cambia el corte y obliga a otro envío) o un "publicar igual" con motivo.
-NON_RETRYABLE_ITEM_ERRORS = {"ambiguous_replacement", "portal_contract_unavailable", "stale_approval", "change_request_newer_than_version"}
+NON_RETRYABLE_ITEM_ERRORS = {
+    "ambiguous_replacement", "portal_contract_unavailable", "stale_approval",
+    "change_request_newer_than_version", "official_lyrics_unresolved",
+    "sensitive_background_unresolved",
+}
 STALL_AFTER_SECONDS = 600
 
 
@@ -1202,6 +1287,16 @@ def process_delivery_batch(operation_id: str) -> dict[str, int]:
                         guard_failure = _publish_guard_failure(db, ddb, row, job)
                         if guard_failure:
                             row.status = "failed"; row.error_code = "change_request_newer_than_version"; row.error_detail = guard_failure; row.attempts = int(row.attempts or 0) + 1; failed += 1; continue
+                        from quality_gate_lyrics import worker_block
+                        quality_decision = worker_block(job, row.change_request_intent)
+                        if quality_decision and quality_decision.get("blocked"):
+                            row.status = "failed"
+                            row.error_code = quality_decision.get("code") or "official_lyrics_unresolved"
+                            row.error_detail = quality_decision.get("message") or "Control de calidad pendiente."
+                            row.attempts = int(row.attempts or 0) + 1
+                            failed += 1
+                            continue
+                        quality_warnings = (quality_decision or {}).get("warnings") or []
                         # A video rendered with a name UMG asked to write otherwise
                         # (catalog or an applied correction) stays out of the portal.
                         from umg_metadata import publication_problem
@@ -1329,7 +1424,7 @@ def process_delivery_batch(operation_id: str) -> dict[str, int]:
                             active.added_by_user_id = deliveries_added_by(op.created_by)
                             active.added_at = _now()
                         destination = database.deliveries_destination()
-                        row.delivery_id = active.id; row.status = "sent"; row.receipt = {"delivery_id": active.id, "portal": op.destination_portal, "destination": destination, "replaced_job_id": replaced_job_id, "previous_publication": previous_publication, **({"change_requests": {"resolved": [r.id for r in resolvable], "skipped": skipped_requests}} if (row.change_request_intent or {}).get("request_ids") else {})}; row.attempts = int(row.attempts or 0) + 1; sent += 1
+                        row.delivery_id = active.id; row.status = "sent"; row.receipt = {"delivery_id": active.id, "portal": op.destination_portal, "destination": destination, "replaced_job_id": replaced_job_id, "previous_publication": previous_publication, **({"change_requests": {"resolved": [r.id for r in resolvable], "skipped": skipped_requests}} if (row.change_request_intent or {}).get("request_ids") else {}), **({"quality_gate_warnings": quality_warnings} if quality_warnings else {})}; row.attempts = int(row.attempts or 0) + 1; sent += 1
                         archive_duplicate(duplicate, _now())
                         active.published_file_keys = pinned
                         active.published_render_fingerprint = delivery_freshness.render_fingerprint(job)

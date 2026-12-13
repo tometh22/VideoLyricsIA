@@ -22,6 +22,15 @@ const HIDDEN_HINT = " Elegí “Automático” o “Siempre visible” en “Qu�
 const MODE_SETTLE_MS = 12000;
 const sleepMs = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
+function qualityNotice(data) {
+  const lines = [
+    ...(Array.isArray(data?.quality_gate_alerts) ? data.quality_gate_alerts : []),
+    ...(Array.isArray(data?.quality_gate_warnings) ? data.quality_gate_warnings : []),
+  ].map((item) => item?.message).filter(Boolean);
+  if (!lines.length) return "";
+  return ` Aviso del control de calidad (no frenó esta publicación): ${lines.join(" ")}`;
+}
+
 function publicationHasPendingWork(publication) {
   return ACTIVE_RENDER_STATUSES.has(publication?.job_status)
     || (publication?.prores_pending?.length || 0) > 0;
@@ -647,7 +656,7 @@ export default function useChangeRequests({ initialPendingCount = 0 } = {}) {
     } finally { renderLockRef.current = false; endProposalWork(work); }
   }, [crRenderReview, loadChangeRequests, beginProposalWork, endProposalWork]);
 
-  const publishDeliveryUpdate = useCallback(async (jobId, portalId, crId, publication, pointOverrides, publishReviewToken) => {
+  const publishDeliveryUpdate = useCallback(async (jobId, portalId, crId, publication, pointOverrides, publishReviewToken, qualityOverride) => {
     if (!portalId || !publication?.render_fingerprint || !Number.isInteger(publication.editor_revision)) {
       setCrPublishNotice({ requestId: crId, tone: "error", text: "Falta verificar el destino o la revisión del corte. Actualizá el pedido antes de publicar." });
       return;
@@ -680,6 +689,14 @@ export default function useChangeRequests({ initialPendingCount = 0 } = {}) {
               ...(pointOverrides && Object.keys(pointOverrides).length
                 ? { change_request_point_overrides: pointOverrides } : {}) } : {}),
             ...(publishReviewToken ? { publish_review_token: publishReviewToken } : {}),
+            ...(qualityOverride?.lyrics ? {
+              lyrics_override: true,
+              lyrics_override_reason: qualityOverride.reason || "",
+            } : {}),
+            ...(qualityOverride?.background ? {
+              background_override: true,
+              background_override_reason: qualityOverride.backgroundReason || qualityOverride.reason || "",
+            } : {}),
           }),
         });
       } catch (err) {
@@ -708,6 +725,22 @@ export default function useChangeRequests({ initialPendingCount = 0 } = {}) {
               ? "Revisar este corte antes de publicar"
               : "Completar revisión del video",
             actionHref: reviewUrl,
+          });
+          return;
+        }
+        const gateCode = err?.detail?.code;
+        if (gateCode === "official_lyrics_unresolved" || gateCode === "sensitive_background_unresolved") {
+          setCrPublishNotice({
+            requestId: crId,
+            tone: "error",
+            text: describePublishError(err),
+            qualityGate: {
+              code: gateCode,
+              message: err.detail?.message || "",
+              items: Array.isArray(err.detail?.items) ? err.detail.items : [],
+              lyrics: gateCode === "official_lyrics_unresolved" || Boolean(err.detail?.official_lyrics?.blocked),
+              background: gateCode === "sensitive_background_unresolved" || Boolean(err.detail?.background_sensitivity?.blocked),
+            },
           });
           return;
         }
@@ -751,13 +784,13 @@ export default function useChangeRequests({ initialPendingCount = 0 } = {}) {
             data.resolved_change_requests?.length
               ? ` y se cerraron ${data.resolved_change_requests.length} pedido(s)`
               : ""
-          }.${keptOpenText(data.kept_open_change_requests)}${data.hidden_from_client ? HIDDEN_HINT : ""}`,
+          }.${keptOpenText(data.kept_open_change_requests)}${data.hidden_from_client ? HIDDEN_HINT : ""}${qualityNotice(data)}`,
         });
       } else {
         setCrPublishNotice({
           requestId: crId,
           tone: "ok",
-          text: `La versión ${data.revision} ya está publicada. Reenviar el mismo corte no cambia la versión ni cierra pedidos pendientes: revisá el pedido publicado para darlo por resuelto.${data.hidden_from_client ? ` OJO: el cliente no lo ve, está oculto.${HIDDEN_HINT}` : ""}`,
+          text: `La versión ${data.revision} ya está publicada. Reenviar el mismo corte no cambia la versión ni cierra pedidos pendientes: revisá el pedido publicado para darlo por resuelto.${data.hidden_from_client ? ` OJO: el cliente no lo ve, está oculto.${HIDDEN_HINT}` : ""}${qualityNotice(data)}`,
         });
       }
       // A committed publication stays confirmed even if the follow-up list read

@@ -709,3 +709,41 @@ it("asks the same summary before closing by publication", async () => {
     confirmed_items: 3, publish_review_token: reviewSummary.token });
   expect(result.current.crPublishNotice).toMatchObject({ tone: "ok" });
 });
+
+it("stops a publish on official lyrics and retries only with a reason", async () => {
+  const previous = mocks.fetchJson.getMockImplementation();
+  let attempts = 0;
+  mocks.fetchJson.mockImplementation((url, opts) => {
+    if (!url.includes("/deliveries/from-job/")) return previous(url, opts);
+    attempts += 1;
+    if (attempts === 1) {
+      return Promise.reject(Object.assign(new Error("bloqueado"), {
+        status: 409,
+        detail: {
+          code: "official_lyrics_unresolved",
+          message: "Falta la frase «la misma mujer» (no está en la letra publicada, por eso no hay un tiempo).",
+          official_lyrics: { blocked: true },
+          items: [{ message: "Falta la frase «la misma mujer»." }],
+        },
+      }));
+    }
+    return Promise.resolve({ ok: true, content_changed: true, revision: 5, portal_id: "chile", job_id: "job-85" });
+  });
+  const { result } = renderHook(() => useChangeRequests());
+  await waitFor(() => expect(result.current.crLoading).toBe(false));
+  const publication = { editor_revision: 4, render_fingerprint: "render4" };
+  await act(() => result.current.publishDeliveryUpdate("job-85", "chile", 85, publication));
+  expect(result.current.crPublishNotice.text).toMatch(/la misma mujer/);
+  expect(result.current.crPublishNotice.qualityGate.code).toBe("official_lyrics_unresolved");
+  await act(() => result.current.publishDeliveryUpdate(
+    "job-85", "chile", 85, publication, undefined, undefined,
+    { lyrics: true, reason: "UMG pidió esta versión" },
+  ));
+  const posts = mocks.fetchJson.mock.calls.filter(([url]) => String(url).includes("/deliveries/from-job/"));
+  expect(JSON.parse(posts[0][1].body).lyrics_override).toBeUndefined();
+  expect(JSON.parse(posts[1][1].body)).toMatchObject({
+    lyrics_override: true,
+    lyrics_override_reason: "UMG pidió esta versión",
+  });
+  expect(result.current.crPublishNotice.tone).toBe("ok");
+});
