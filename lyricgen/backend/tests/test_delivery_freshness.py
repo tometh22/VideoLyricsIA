@@ -349,15 +349,19 @@ def _source(obj) -> str:
     return inspect.getsource(obj)
 
 
-def test_retry_flags_deliveries_before_clearing_s3_keys():
+def test_retry_keeps_deliverable_keys_until_the_new_render_succeeds():
+    """/retry marks the portal in-flight but does not drop the previous
+    cut. The keys stay so a failed retry can still serve lyric_video,
+    the short and the thumbnail. The budget and the approval reset only
+    inside run_pipeline when from_retry succeeds."""
     import main
     src = _source(main.retry_job)
-    flag = src.index("mark_deliveries_stale")
-    wipe = src.index("job.s3_keys = None")
-    assert flag < wipe, (
-        "el flag tiene que ir ANTES del reset: s3_keys es la única señal de "
-        "que este job ya tenía entregables publicados"
-    )
+    assert "mark_deliveries_stale" in src
+    assert "job.s3_keys = None" not in src
+    assert "job.video_url = None" not in src
+    assert "job.approved_by = None" not in src
+    assert "job.edit_count = 0" not in src
+    assert 'retry_pipeline_kwargs["from_retry"] = True' in src
 
 
 def test_art_track_edit_flags_deliveries_only_after_commit(

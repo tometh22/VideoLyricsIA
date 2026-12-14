@@ -19784,6 +19784,56 @@ class RetryJobRequest(BaseModel):
     force_content_validation: bool = Field(default=False)
 
 
+def _retry_cached_background_is_reusable(
+    job,
+    previous_error: str,
+    previous_status: str,
+    *,
+    error_category: str = "",
+    validation_result: dict | None = None,
+) -> bool:
+    """Whether /retry may pass the cached background back into the pipeline.
+
+    A worker death should keep the background the operator already approved.
+    A content rejection must not: the cache is the asset that failed, and
+    reusing it makes Retry repeat the same validation failure. That includes
+    the never-degrade card (``background_attention:content``) and a cache that
+    was only retained with ``recovered_from_unsafe_generation`` — even when
+    the user-facing copy was mislabeled as a provider outage.
+
+    ``error_category`` and ``validation_result`` are the values from before
+    retry clears the row. Reading them off ``job`` afterwards is too late.
+    """
+    if not getattr(job, "bg_r2_key_cached", None):
+        return False
+    err = (previous_error or "").lower()
+    if (
+        "content policy" in err
+        or "guideline 15" in err
+        or previous_status == "validation_failed"
+    ):
+        return False
+    if str(error_category or "") == "background_attention:content":
+        return False
+    validation = validation_result if isinstance(validation_result, dict) else {}
+    if validation.get("recovered_from_unsafe_generation"):
+        return False
+    if validation.get("validation_scope") == "deterministic_local_fallback":
+        return False
+    params = getattr(job, "render_params", None)
+    if isinstance(params, dict) and params.get("background_deterministic_fallback"):
+        return False
+    cached_key = str(getattr(job, "bg_r2_key_cached", "") or "").lower()
+    if cached_key.endswith("fallback.mp4"):
+        return False
+    # A decisive rejection of the cached asset (a bird, a face, a logo).
+    # An inconclusive re-check (quota/timeout) still has passed=False but must
+    # keep the certified background — that is the La Funa incident.
+    if validation.get("passed") is False and not validation.get("inconclusive"):
+        return False
+    return True
+
+
 @app.post("/retry/{job_id}")
 async def retry_job(
     job_id: str,
@@ -19897,7 +19947,13 @@ async def retry_job(
     _previous_status = job.status
     # Same reasoning for job.error — read it before the reset so the
     # bg-preservation logic downstream can introspect the failure cause.
+    # validation_result is cleared a few lines below; the unsafe-recovery
+    # flag has to be snapshotted here or Retry reuses the rejected cache.
     _previous_error = job.error or ""
+    _previous_error_category = str(job.error_category or "")
+    _previous_validation = (
+        dict(job.validation_result) if isinstance(job.validation_result, dict) else {}
+    )
 
     # Freeze whether the persisted segments are an exact approved snapshot
     # BEFORE retry clears delivery approval fields/status. Campaign approval
@@ -19936,35 +19992,25 @@ async def retry_job(
         )
     )
 
-    # Un /retry de un job publicado también reemplaza lo que el portal
-    # sirve. Marcar antes del reset: dos líneas más abajo `s3_keys` se
-    # limpia y se pierde la señal de que había entregables.
+    # The portal should say a re-render is in flight. The object keys stay
+    # on the job until the new render uploads, so a failed retry can still
+    # serve the previous lyric_video / short / thumbnail.
     if job.s3_keys:
         delivery_freshness.mark_deliveries_stale(
             job_id, delivery_freshness.STALE_EDITING,
         )
 
-    # Reset job to initial processing state before re-enqueueing.
+    # The new render has not succeeded yet. Keep the previous cut, its
+    # approval and the edit budget on the row. run_pipeline(from_retry=True)
+    # clears the approval and the budget only after the new files land.
+    # Wiping s3_keys here made lyric_video.mp4 / short / thumbnail
+    # unreachable (and the next upload overwrote the objects) while the
+    # retry was still failing.
     job.status = "processing"
     job.current_step = "whisper"
     job.progress = 0
     job.error = None
     job.validation_result = None
-    job.video_url = None
-    job.short_url = None
-    job.thumbnail_url = None
-    job.umg_master_url = None
-    job.umg_short_url = None
-    job.s3_keys = None
-    job.completed_at = None
-    job.approved_by = None
-    job.approved_at = None
-    # Resetear edit_count: el retry trae el job a estado limpio para
-    # re-procesar; los edits hechos antes del fail quedan en AuditLog
-    # pero el job vuelve a tener 3 edits disponibles. Sin esto, un job
-    # que hizo 3 edits y falló queda permanentemente bloqueado de
-    # re-editar tras el retry.
-    job.edit_count = 0
     # Resetear el reloj del reaper. Sin esto, un job creado hace 12 h
     # que el usuario reintenta ahora cae inmediatamente en find_stalled_renders
     # (last_progress_at viejo) o find_stuck_jobs (created_at viejo) y la
@@ -19977,11 +20023,10 @@ async def retry_job(
 
     # Cancel any ProRes prewarm still queued from the PRIOR render. The retry
     # re-renders lyric_video.mp4 from scratch, so an in-flight prewarm of the
-    # old cut would otherwise publish a stale .mov / re-add a stale s3_key
-    # after we cleared s3_keys above (same hazard run_edit_pipeline guards on
-    # the edit path). A prewarm already mid-ffmpeg won't stop here, but it's
-    # independently fenced by the source-mtime freshness check in
-    # ensure_prores_exists (the retry's rewrite bumps the source mtime).
+    # old cut would otherwise publish a stale .mov over the previous master
+    # (same hazard run_edit_pipeline guards on the edit path). A prewarm
+    # already mid-ffmpeg won't stop here, but it's independently fenced by
+    # the source-mtime freshness check in ensure_prores_exists.
     try:
         from queue_jobs import cancel_rq_job
         for _ft in ("umg_master", "umg_short"):
@@ -20020,15 +20065,15 @@ async def retry_job(
     # 15 would just fail again. For every other error class (worker
     # death, R2 timeout, post-bg pipeline failure) the cached bg is the
     # right asset to reuse.
-    preserved_bg_r2_key = None
-    _err_lower = _previous_error.lower()
-    _bg_was_blamed = (
-        "content policy" in _err_lower
-        or "guideline 15" in _err_lower
-        or _previous_status == "validation_failed"
+    preserved_bg_r2_key = (
+        job.bg_r2_key_cached
+        if _retry_cached_background_is_reusable(
+            job, _previous_error, _previous_status,
+            error_category=_previous_error_category,
+            validation_result=_previous_validation,
+        )
+        else None
     )
-    if job.bg_r2_key_cached and not _bg_was_blamed:
-        preserved_bg_r2_key = job.bg_r2_key_cached
 
     # Forward render_params to the worker. Without this, /retry stripped
     # background_hint / concept / typography settings and the worker ran
@@ -20096,6 +20141,7 @@ async def retry_job(
     # costo Veo extra— al reintentar un job viejo.
     if retry_pipeline_kwargs.get("enable_scenes"):
         retry_pipeline_kwargs["enable_scenes"] = has_scenes_access(current_user)
+    retry_pipeline_kwargs["from_retry"] = True
 
     # Art Track: mismo re-gate. Un art track NO se puede degradar a lyric
     # (se re-rendería vacío, sin letra), así que si el usuario perdió el

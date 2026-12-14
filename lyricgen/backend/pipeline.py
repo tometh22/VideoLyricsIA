@@ -1167,6 +1167,150 @@ def _wants_umg_render(delivery_profile: str | None, umg_spec: dict | None) -> bo
     return delivery_profile in ("umg", "both") or bool(umg_spec)
 
 
+def _pipeline_lyric_context(
+    segments, song_title: str = "", mp3_path: str | None = "",
+) -> tuple[str, str]:
+    """Lyrics and title used by background generation and by policy recovery.
+
+    Assigned once, before the human-upload branch. Recovery used to read
+    ``lyrics_text`` only from the AI-generation branch, so a preserved
+    ``bg_cached.mp4`` that failed validation raised ``UnboundLocalError``
+    and the pipeline fell through to a gradient.
+    """
+    lyrics_text = " ".join(
+        str(seg.get("text") or "") for seg in (segments or [])
+        if isinstance(seg, dict)
+    )
+    if song_title:
+        resolved = song_title
+    else:
+        basename = os.path.splitext(os.path.basename(mp3_path or ""))[0]
+        if " - " in basename:
+            resolved = basename.split(" - ", 1)[1]
+        elif "_" in basename:
+            resolved = basename.split("_", 1)[0]
+        else:
+            resolved = basename
+    for suffix in (
+        "(Official Video)", "(Official Audio)", "(Lyric Video)",
+        "(Official Music Video)", "(En Vivo)", "(Live)", "(Lyrics)",
+    ):
+        resolved = resolved.replace(suffix, "").strip()
+    return lyrics_text, resolved
+
+
+class AttemptSuperseded(Exception):
+    """A newer publication owns this job. This worker must not write."""
+
+
+def _release_preserved_delivery(job_id: str) -> None:
+    """A failed retry must not leave the previous cut hidden as in-flight.
+
+    A worker that lost the attempt must not flip the replacement's
+    deliveries to ``edit_failed`` — that cut is still the one on screen,
+    and the newer render is the one that may fail.
+    """
+    from jobs import current_job_attempt_id
+
+    attempt = current_job_attempt_id("pipeline")
+    if attempt:
+        from database import Job as _Job, SessionLocal as _Session
+
+        db = _Session()
+        try:
+            row = (
+                db.query(_Job.active_pipeline_attempt_id)
+                .filter(_Job.job_id == job_id)
+                .first()
+            )
+        finally:
+            db.close()
+        owner = str((row[0] if row else "") or "")
+        if owner and owner != attempt:
+            logger.info(
+                "[DELIVERY] superseded worker left the cut alone job=%s",
+                job_id,
+            )
+            return
+    try:
+        from delivery_freshness import STALE_FAILED, mark_deliveries_stale
+        mark_deliveries_stale(job_id, STALE_FAILED)
+    except Exception:
+        logger.warning(
+            "[DELIVERY] could not release preserved cut job=%s", job_id,
+            exc_info=True,
+        )
+
+
+def _abandon_if_pipeline_superseded(job_id: str) -> None:
+    """Stop a pipeline worker whose outbox attempt is no longer current.
+
+    ``/retry`` commits a new ``active_pipeline_attempt_id`` while an older
+    worker can still be inside ``run_pipeline``. Update fencing drops its
+    status writes, but the R2 upload uses a stable key and would replace
+    ``lyric_video.mp4`` before the new render succeeds.
+    """
+    from jobs import current_job_attempt_id
+
+    attempt = current_job_attempt_id("pipeline")
+    if not attempt:
+        return
+    from database import Job as _Job, SessionLocal as _Session
+
+    db = _Session()
+    try:
+        row = (
+            db.query(_Job.active_pipeline_attempt_id)
+            .filter(_Job.job_id == job_id)
+            .first()
+        )
+    finally:
+        db.close()
+    owner = str((row[0] if row else "") or "")
+    if owner and owner != attempt:
+        raise AttemptSuperseded(
+            f"job {job_id} owned by {owner}, worker attempt is {attempt}"
+        )
+
+
+def _preserved_background_is_fallback(
+    background_path: str | None,
+    bg_r2_key: str | None,
+    render_params: dict | None = None,
+) -> bool:
+    """True when a preserved asset is a gradient, not a human or Veo clip.
+
+    After a policy recovery the gradient used to be uploaded as
+    ``backgrounds/<job>/bg_cached.mp4``. The next run took the
+    human-provided branch because ``background_path`` was set, validation
+    passed (a gradient has no birds), and the never-degrade guard only
+    recognizes filenames ending in ``fallback.mp4``.
+    """
+    if _is_deterministic_fallback_bg(background_path):
+        return True
+    key = (bg_r2_key or "").lower()
+    if os.path.basename(key).endswith("fallback.mp4"):
+        return True
+    params = render_params if isinstance(render_params, dict) else {}
+    if not params.get("background_deterministic_fallback"):
+        return False
+    name = os.path.basename(background_path or "").lower()
+    if name.startswith("bg_custom") or "bg_custom" in key:
+        return False
+    return True
+
+
+def _may_cache_background_asset(
+    bg_path: str | None, *, is_deterministic_fallback: bool,
+) -> bool:
+    """A gradient must never become ``bg_cached``."""
+    if not bg_path:
+        return False
+    if is_deterministic_fallback or _is_deterministic_fallback_bg(bg_path):
+        return False
+    return True
+
+
 def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
                  language: str = None, segments_override: list[dict] = None,
                  delivery_profile: str = "youtube", umg_spec: dict | None = None,
@@ -1285,7 +1429,10 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
                  # Set only by an approval-bound API publication. Prevents
                  # render-time display normalization from changing the exact
                  # editor snapshot the human approved.
-                 preserve_approved_timing: bool = False):
+                 preserve_approved_timing: bool = False,
+                 # /retry keeps the previous cut, approval and edit budget
+                 # until this run actually succeeds. Only then are they reset.
+                 from_retry: bool = False):
     """Run the full pipeline for a job. Called synchronously.
 
     delivery_profile:
@@ -1353,11 +1500,12 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
     os.makedirs(job_dir, exist_ok=True)
 
     # Drop any ProRes .mov left from a PRIOR render of this same job_id
-    # (e.g. a /retry re-render: retry_job clears s3_keys but reuses job_dir,
-    # and _cleanup_local_intermediates does not touch the .mov). A fresh
-    # full render invalidates the lazy ProRes derivative; leaving the old
-    # .mov on disk would let the post-render prewarm short-circuit on
-    # os.path.exists and re-publish the pre-render cut. Best-effort.
+    # (a /retry reuses job_dir, and _cleanup_local_intermediates does not
+    # touch the .mov). A fresh full render invalidates the lazy ProRes
+    # derivative; leaving the old .mov on disk would let the post-render
+    # prewarm short-circuit on os.path.exists and re-publish the previous
+    # cut. Best-effort. The previous object keys stay on the job until
+    # this render actually uploads.
     for _stale_mov in ("umg_master.mov", "umg_short.mov"):
         _sp = os.path.join(job_dir, _stale_mov)
         if os.path.exists(_sp):
@@ -1393,6 +1541,9 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
     # immediately go "processing". Idempotent — if the job already says
     # processing (e.g. on retry), the update is a no-op.
     update_job(job_id, status="processing", current_step="starting", progress=1)
+    # A retry that landed while this worker was queued owns the row now.
+    # Leave before any download or overwrite.
+    _abandon_if_pipeline_superseded(job_id)
 
     # Materialize R2-stored inputs onto local disk so moviepy/ffmpeg/whisper
     # can open them. No-op when running on a single host (no R2 keys passed).
@@ -1703,8 +1854,42 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
                                "rendering the look as designed", _look_exc)
                 _look_opts = {}
 
+        # Bound on every path, including a preserved cache that later fails
+        # validation. Recovery calls _ensure_background with these names.
+        lyrics_text, _song_title = _pipeline_lyric_context(
+            segments, song_title or "", mp3_path,
+        )
+        _preserved_rp: dict = {}
+        try:
+            from database import SessionLocal as _BgSession, Job as _BgJob
+            _bg_db = _BgSession()
+            try:
+                _bg_row = _bg_db.query(_BgJob.render_params).filter(
+                    _BgJob.job_id == job_id,
+                ).first()
+            finally:
+                _bg_db.close()
+            _raw_rp = _bg_row[0] if _bg_row else None
+            if isinstance(_raw_rp, dict):
+                _preserved_rp = _raw_rp
+        except Exception:
+            _preserved_rp = {}
+        if _preserved_background_is_fallback(
+            background_path, bg_r2_key, _preserved_rp,
+        ):
+            logger.info(
+                "[BG] ignoring cached fallback job=%s key=%s path=%s",
+                job_id, bg_r2_key, os.path.basename(background_path or ""),
+            )
+            background_path = None
+            bg_r2_key = None
+            _animate_user_image = False
+            _background_is_ai_generated = True
+
         if background_path and not _animate_user_image:
-            # Human-provided background — skip AI generation (UMG Guideline 10)
+            # Human-provided background — skip AI generation (UMG Guideline 10).
+            # A preserved AI cache also lands here (bg_cached.*). A gradient
+            # never does: _preserved_background_is_fallback cleared it above.
             from provenance import record_ai_call
             recorder = record_ai_call(
                 job_id=job_id,
@@ -1721,27 +1906,6 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
             bg_image_path = background_path
             logger.info("[BG] Using human-provided background: %s", background_path)
         else:
-            lyrics_text = " ".join(
-                str(seg.get("text") or "") for seg in segments
-                if isinstance(seg, dict)
-            )
-            # Prefer the structured title the operator set on the job; fall
-            # back to filename parsing for legacy rows / batch uploads. The
-            # cache key downstream uses (artist|title) as a namespace so
-            # different songs don't share a Veo background.
-            if song_title:
-                _song_title = song_title
-            else:
-                _basename = os.path.splitext(os.path.basename(mp3_path))[0]
-                if " - " in _basename:
-                    _song_title = _basename.split(" - ", 1)[1]
-                elif "_" in _basename:
-                    _song_title = _basename.split("_", 1)[0]
-                else:
-                    _song_title = _basename
-            for _sfx in ["(Official Video)", "(Official Audio)", "(Lyric Video)",
-                         "(Official Music Video)", "(En Vivo)", "(Live)", "(Lyrics)"]:
-                _song_title = _song_title.replace(_sfx, "").strip()
             if _animate_user_image:
                 logger.info("[BG] image-to-video: animating user-supplied %s via Veo",
                             os.path.basename(background_path))
@@ -2311,7 +2475,10 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
                                 allow_people=_safety["allow_people"],
                                 atmospherics_policy=_safety["atmospherics_policy"],
                                 audio_duration=_recovery_audio_duration,
-                                generation_nonce=f"policy-recovery-{job_id}",
+                                generation_nonce=(
+                                    f"policy-recovery-{job_id}-"
+                                    f"{os.urandom(4).hex()}"
+                                ),
                             )
                             if _recovery_path and os.path.exists(_recovery_path):
                                 _recovered_validation = _validate_candidate(
@@ -2337,6 +2504,7 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
                             style,
                         )
                         _background_is_ai_generated = False
+                        _background_is_deterministic_fallback = True
                         pre_validation = {
                             "passed": True,
                             "issues": [],
@@ -2405,14 +2573,30 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
         # se preserva. Es el cache per-job backgrounds/{job_id}/, no el
         # global bg_cache/.)
         bg_source = bg_image_path
+        _abandon_if_pipeline_superseded(job_id)
+        _cache_this_background = _may_cache_background_asset(
+            bg_image_path,
+            is_deterministic_fallback=_background_is_deterministic_fallback,
+        )
         try:
             from jobs import merge_render_params as _merge_render_params
             _merge_render_params(job_id, {
                 "background_ai_generated": bool(_background_is_ai_generated),
+                "background_deterministic_fallback": not _cache_this_background
+                and bool(bg_image_path),
             })
         except Exception as _rp_exc:
             logger.warning("[BG] final provenance persistence failed: %s", _rp_exc)
-        if bg_image_path and os.path.exists(bg_image_path):
+        if not _cache_this_background and bg_image_path:
+            # The previous pointer would make the next run download this
+            # gradient (or the rejected clip it replaced) as if it were the
+            # operator's background.
+            update_job(job_id, bg_r2_key_cached=None)
+            logger.info(
+                "[BG] not caching fallback job=%s path=%s",
+                job_id, os.path.basename(bg_image_path),
+            )
+        elif bg_image_path and os.path.exists(bg_image_path):
             import storage as _storage
             if background_path and bg_image_path == background_path:
                 if bg_r2_key:
@@ -2668,6 +2852,10 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
             _bg_validation_future = None
             _bg_validation_pool = None
 
+        # A superseded worker must leave before the never-degrade guard.
+        # That guard raises BackgroundDegraded, which the outbox would
+        # retry and which used to mark the previous cut edit_failed.
+        _abandon_if_pipeline_superseded(job_id)
         # Guardrail "nunca degradar" (default OFF): si el fondo cayó a un
         # fallback determinístico, no entregamos el video — levantamos
         # BackgroundDegraded para reintentar la generación (ver el except
@@ -2750,7 +2938,19 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
         logger.info("[PIPELINE] job=%s REQUIRE_REVIEW=%r -> require_review=%s final_status=%s",
                     job_id, _require_review_raw, _require_review, final_status)
 
-        update_job(job_id, status=final_status, progress=100, files=files)
+        _done_fields = {
+            "status": final_status, "progress": 100, "files": files,
+        }
+        if from_retry:
+            # The previous cut survived the attempt. It has now been
+            # replaced, so the old approval and the spent edit budget
+            # belong to the cut that is no longer current.
+            from datetime import datetime as _done_dt, timezone as _done_tz
+            _done_fields["edit_count"] = 0
+            _done_fields["approved_by"] = None
+            _done_fields["approved_at"] = None
+            _done_fields["completed_at"] = _done_dt.now(_done_tz.utc)
+        update_job(job_id, **_done_fields)
 
         # Send job completion email to the user (best-effort, never blocks render).
         try:
@@ -2890,6 +3090,11 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
             _cleanup_job_dir_on_failure(job_dir, job_id)
         else:
             _cleanup_local_intermediates(job_dir)
+        _release_preserved_delivery(job_id)
+        raise
+
+    except AttemptSuperseded:
+        logger.info("[PIPELINE] superseded before delivery job=%s", job_id)
         raise
 
     except Exception as exc:
@@ -2905,6 +3110,7 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
         )
         update_job(job_id, status="error", error=error_message,
                    error_category=error_category, error_code=error_code)
+        _release_preserved_delivery(job_id)
         # Surface render failures to Sentry. The worker runs outside
         # the FastAPI request loop so the framework's auto-capture
         # doesn't fire — without this explicit hook, ffmpeg hangs,
@@ -7131,9 +7337,63 @@ def _should_keep_certified_background(
         return False
     if _has_anatomy_violation(prior_validation_result):
         return False
+    if _validation_is_untrusted_recovery(prior_validation_result):
+        # ``passed: true`` here is the gradient-recovery marker, not a
+        # certification. Keeping those bytes replays the unsafe clip the
+        # cache still holds (incident 2026-12-14, "Lo Que Nos Mata").
+        return False
     if prior_validation_result.get("passed") is not True:
         return False
     return bool(asset_path and os.path.exists(asset_path))
+
+
+def _validation_is_untrusted_recovery(result: dict | None) -> bool:
+    """True when the stored verdict is a content-recovery marker, not a pass.
+
+    The edit path used to mark ``recovered_from_unsafe_generation`` and leave
+    the rejected clip in ``bg_r2_key_cached``. That row must not count as a
+    certified background for a later lyrics/typography/metadata reuse.
+    """
+    return bool(
+        isinstance(result, dict) and result.get("recovered_from_unsafe_generation")
+    )
+
+
+def _edit_recovers_rejected_background_by_regenerating(
+    edit_type: str,
+    scene_plan: dict | None,
+    *,
+    ai_generated: bool,
+    prior_validation_result: dict | None,
+) -> bool:
+    """Whether a decisive validation failure should call ``_ensure_background``.
+
+    Background edits already regenerate. Foreground edits (lyrics, typography,
+    metadata) normally reuse the cache, but a rejected AI cache — or one that
+    was only retained via ``recovered_from_unsafe_generation`` — is not a dead
+    end: regenerate the single background under the same safety rails. A
+    multi-scene storyboard stays on its own clip path, and a human upload is
+    not replaced with a Veo clip.
+    """
+    if isinstance(scene_plan, dict) and scene_plan.get("scenes"):
+        return False
+    if edit_type == "background":
+        return True
+    if edit_type not in _BACKGROUND_REUSE_EDIT_TYPES:
+        return False
+    return bool(ai_generated) or _validation_is_untrusted_recovery(
+        prior_validation_result
+    )
+
+
+def _unsafe_generation_fallback_name() -> str:
+    """Basename the never-degrade guard classifies as a content rejection.
+
+    Validation recovery must not share ``bg_edit_policy_fallback.mp4`` with
+    Veo/infra failures. That filename is the provider family, so a rejected
+    cache was reported as a background-service outage.
+    """
+    return _CONTENT_FALLBACK_BASENAME
 
 
 def _download_previously_certified_background(
@@ -11333,7 +11593,9 @@ BG_DEGRADE_FAMILY_CONTENT = "content"
 # El único fallback que produce el camino de RECHAZO DE CONTENIDO
 # (_write_safe_gradient_background con su filename default, tras validación +
 # re-roll rechazados). El resto de los *fallback.mp4 vienen de fallas de
-# proveedor/infra. Ver pipeline: la recuperación de validación usa el default.
+# proveedor/infra. La recuperación de validación en edits pasa por
+# _unsafe_generation_fallback_name(), que devuelve este basename: usar
+# bg_edit_policy_fallback.mp4 acá clasificaba el rechazo como outage.
 _CONTENT_FALLBACK_BASENAME = "bg_policy_safe_fallback.mp4"
 
 
@@ -21364,7 +21626,9 @@ def run_edit_pipeline(
             caller-supplied list (edit_params["segments"]). Re-renders
             video/short/thumbnail.  Cost: ~$0. After success, the new
             segments overwrite segments_json so subsequent edits see
-            the corrected version.
+            the corrected version. If that cached background fails
+            validation, an AI (or previously unsafe) single background
+            is regenerated instead of being replaced with a gradient.
         "metadata"   — PR C 2026-05-26. Keep cached background AND
             segments. The /edit handler already wrote the corrected
             artist/song_title to the DB row before enqueueing, so
@@ -22384,11 +22648,26 @@ def run_edit_pipeline(
                 _recover_edit_background = bool(
                     _edit_safety_policy["is_umg"] or _edit_ai_generated
                 )
-                if _recover_edit_background and edit_type == "background":
+                # A lyrics/typography/metadata edit used to stop here: the
+                # rejected cache was replaced with a gradient and the
+                # never-degrade guard then dead-ended the edit. Regenerate
+                # instead (fresh provider-cache namespace per attempt, so
+                # Retry is not a replay of the same unsafe clip).
+                if _recover_edit_background and _edit_recovers_rejected_background_by_regenerating(
+                    edit_type,
+                    scene_plan,
+                    ai_generated=_edit_ai_generated,
+                    prior_validation_result=_prior_validation_result,
+                ):
+                    _recovery_lyrics = " ".join(
+                        str(seg.get("text") or "")
+                        for seg in (segments or [])
+                        if isinstance(seg, dict)
+                    )
                     try:
                         _retry_path = _ensure_background(
                             style, job_dir,
-                            lyrics_text=lyrics_text, artist=artist,
+                            lyrics_text=_recovery_lyrics, artist=artist,
                             job_id=job_id, song_title=song_title,
                             genre=genre, concept=concept,
                             movement_style=movement_style,
@@ -22401,18 +22680,34 @@ def run_edit_pipeline(
                             atmospherics_policy=(
                                 _edit_safety_policy["atmospherics_policy"]
                             ),
-                            generation_nonce=f"edit-policy-recovery-{job_id}",
+                            generation_nonce=(
+                                f"edit-policy-recovery-{job_id}-"
+                                f"{os.urandom(4).hex()}"
+                            ),
                         )
                         if _retry_path and os.path.exists(_retry_path):
-                            _edit_validation_ok = _validate_background_asset_for_job(
-                                job_id,
-                                _retry_path,
-                                _edit_operator_prompt,
-                                ai_generated=True,
-                                failure_status=None,
-                            )
-                            if _edit_validation_ok:
+                            if _is_deterministic_fallback_bg(_retry_path):
+                                # Provider already degraded. Leave that file
+                                # in place so the guard classifies it as a
+                                # provider failure, and do not recache it
+                                # over the last real background.
                                 bg_image_path = _retry_path
+                                _pending_background_recache = False
+                                _edit_validation_ok = True
+                            else:
+                                _edit_validation_ok = _validate_background_asset_for_job(
+                                    job_id,
+                                    _retry_path,
+                                    _edit_operator_prompt,
+                                    ai_generated=True,
+                                    failure_status=None,
+                                )
+                                if _edit_validation_ok:
+                                    bg_image_path = _retry_path
+                                    _pending_background_recache = True
+                                    _edit_ai_generated = True
+                                    merged["background_ai_generated"] = True
+                                    bg_prelooped = False
                     except Exception as _edit_recovery_error:
                         _raise_if_job_timeout(_edit_recovery_error)
                         logger.warning(
@@ -22422,7 +22717,9 @@ def run_edit_pipeline(
 
                 if _recover_edit_background and not _edit_validation_ok:
                     bg_image_path = _write_safe_gradient_background(
-                        job_dir, style, filename="bg_edit_policy_fallback.mp4",
+                        job_dir,
+                        style,
+                        filename=_unsafe_generation_fallback_name(),
                     )
                     bg_prelooped = False
                     _edit_ai_generated = False
