@@ -536,13 +536,31 @@ def delivery_qc_visual_fingerprint(job: Any) -> str:
     })
 
 
+# Observaciones del quality gate. No cambian el video ni la letra, y no
+# deben invalidar un preflight ya firmado (un scan en shadow o un override
+# escrito al publicar).
+_QC_OBSERVATION_KEYS = (
+    "background_sensitivity_cache",
+    "quality_gate_background",
+    "quality_gate_overrides",
+)
+
+
+def _quality_for_qc_fingerprint(quality: Any) -> Any:
+    if not isinstance(quality, dict):
+        return quality
+    if not any(key in quality for key in _QC_OBSERVATION_KEYS):
+        return quality
+    return {key: value for key, value in quality.items() if key not in _QC_OBSERVATION_KEYS}
+
+
 def delivery_qc_source_fingerprint(job: Any) -> str:
     return _stable_fingerprint({
         "visual": delivery_qc_visual_fingerprint(job),
         "audio_revision": getattr(job, "audio_revision", 0),
         "audio_sha256": getattr(job, "input_audio_sha256", None),
         "spec": getattr(job, "umg_spec", None),
-        "quality": getattr(job, "transcription_quality", None),
+        "quality": _quality_for_qc_fingerprint(getattr(job, "transcription_quality", None)),
         "filename": getattr(job, "filename", None),
         "workload_class": getattr(job, "workload_class", "interactive"),
         "mode": effective_delivery_qc_mode(),
@@ -586,6 +604,19 @@ def delivery_gates_off() -> bool:
 
 
 def delivery_readiness_gate(job: Any, report: Mapping[str, Any] | None, *, for_umg_delivery: bool = False) -> dict[str, Any]:
+    """QC readiness plus a read-only official-lyrics / background preview.
+
+    The preview does not change ``blocked``. Publishers call
+    ``quality_gate_lyrics.enforce_publication`` so a QC override cannot skip
+    an unresolved official lyric.
+    """
+    from quality_gate_lyrics import attach_publication_preview
+    return attach_publication_preview(
+        job, _delivery_readiness_core(job, report, for_umg_delivery=for_umg_delivery),
+    )
+
+
+def _delivery_readiness_core(job: Any, report: Mapping[str, Any] | None, *, for_umg_delivery: bool = False) -> dict[str, Any]:
     gates_off = delivery_gates_off_reason()
     if gates_off:
         return {

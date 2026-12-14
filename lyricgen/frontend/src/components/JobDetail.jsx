@@ -477,6 +477,8 @@ export default function JobDetail({ job, onBack, onJobUpdate }) {
   const [showUmgPortalPicker, setShowUmgPortalPicker] = useState(false);
   const [selectedUmgPortal, setSelectedUmgPortal] = useState("argentina");
   const [sendUmgPortal, setSendUmgPortal] = useState("argentina");
+  const [qualityHold, setQualityHold] = useState(null);
+  const [qualityReason, setQualityReason] = useState("");
   const [isInUmgPortal, setIsInUmgPortal] = useState(
     Boolean(job.is_in_umg_portal),
   );
@@ -544,7 +546,18 @@ export default function JobDetail({ job, onBack, onJobUpdate }) {
     throw timeout;
   };
 
-  const publishToUMG = async (requestedPortal = sendUmgPortal, publishReviewToken = null) => {
+  const qualityBlockFrom = (detail) => {
+    const code = detail && typeof detail === "object" ? detail.code : null;
+    if (code !== "official_lyrics_unresolved" && code !== "sensitive_background_unresolved") return null;
+    return {
+      code,
+      message: detail.message || "El control de calidad tiene pendientes.",
+      lyrics: code === "official_lyrics_unresolved" || Boolean(detail.official_lyrics?.blocked),
+      background: code === "sensitive_background_unresolved" || Boolean(detail.background_sensitivity?.blocked),
+    };
+  };
+
+  const publishToUMG = async (requestedPortal = sendUmgPortal, publishReviewToken = null, qualityOverride = null) => {
     if (sendingUmg) return;
     // El resumen ya visto sigue valiendo si después hay que preparar el
     // ProRes y reintentar: el backend vuelve a pedirlo sólo si cambió.
@@ -567,6 +580,14 @@ export default function JobDetail({ job, onBack, onJobUpdate }) {
           body: JSON.stringify({
             portal_id: targetPortal,
             ...(reviewToken ? { publish_review_token: reviewToken } : {}),
+            ...(qualityOverride?.lyrics ? {
+              lyrics_override: true,
+              lyrics_override_reason: qualityOverride.reason || "",
+            } : {}),
+            ...(qualityOverride?.background ? {
+              background_override: true,
+              background_override_reason: qualityOverride.reason || "",
+            } : {}),
           }),
         });
         result = await resp.json().catch(() => ({}));
@@ -643,6 +664,11 @@ export default function JobDetail({ job, onBack, onJobUpdate }) {
         if (review) {
           setPublishReview({ ...review, portal: targetPortal });
           return;
+        }
+        const hold = qualityBlockFrom(detail);
+        if (hold) {
+          setQualityHold({ ...hold, portal: targetPortal, kind: "publish" });
+          setQualityReason("");
         }
         alert({
           title: "No se pudo enviar a UMG",
@@ -1777,7 +1803,7 @@ export default function JobDetail({ job, onBack, onJobUpdate }) {
     setUploadingShort(false);
   };
 
-  const handleApprove = async () => {
+  const handleApprove = async (qualityOverride = null) => {
     if (approveLockRef.current) return;
     approveLockRef.current = true;
     setApproving(true);
@@ -1785,10 +1811,25 @@ export default function JobDetail({ job, onBack, onJobUpdate }) {
       const res = await fetch(`${API}/approve/${job.job_id}`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
-        body: JSON.stringify({ notes: reviewNotes }),
+        body: JSON.stringify({
+          notes: reviewNotes,
+          ...(qualityOverride?.lyrics ? {
+            lyrics_override: true,
+            lyrics_override_reason: qualityOverride.reason || "",
+          } : {}),
+          ...(qualityOverride?.background ? {
+            background_override: true,
+            background_override_reason: qualityOverride.reason || "",
+          } : {}),
+        }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
+        const hold = qualityBlockFrom(data.detail);
+        if (hold) {
+          setQualityHold({ ...hold, kind: "approve" });
+          setQualityReason("");
+        }
         throw new Error(translateBackendError(data.detail, t) || `${t("detail.approve_error_description")} (${res.status})`);
       }
       try {
@@ -2078,6 +2119,15 @@ export default function JobDetail({ job, onBack, onJobUpdate }) {
                     destination picker lets one job be published independently
                     to Argentina and Chile. Re-sending within a destination
                     replaces that portal's entry rather than duplicating. */}
+                {isUmgAdmin && isDone && job.approved_by && qualityHold?.kind === "publish" && (
+                  <div role="alert" aria-label="Control de calidad" className="mb-2 w-full rounded-xl bg-rose-500/10 p-3 text-xs text-rose-100">
+                    <p>{qualityHold.message}</p>
+                    <label className="mt-2 block">Motivo para publicar igual (queda registrado)
+                      <textarea aria-label="Motivo para publicar igual" className="input-field mt-1 text-sm" rows="2" maxLength={1000} value={qualityReason} onChange={(event) => setQualityReason(event.target.value)} />
+                    </label>
+                    <button type="button" className="mt-2 rounded-lg bg-white/10 px-3 py-1.5 font-semibold" disabled={!qualityReason.trim() || sendingUmg} onClick={() => publishToUMG(qualityHold.portal, null, { lyrics: qualityHold.lyrics, background: qualityHold.background, reason: qualityReason.trim() })}>Publicar igual</button>
+                  </div>
+                )}
                 {isUmgAdmin && isDone && job.approved_by && (
                   <div className="relative">
                     <button
@@ -2483,9 +2533,18 @@ export default function JobDetail({ job, onBack, onJobUpdate }) {
             className="input-field text-sm mb-4 resize-none"
             rows="2"
           />
+          {qualityHold?.kind === "approve" && (
+            <div role="alert" aria-label="Control de calidad" className="mb-3 rounded-xl bg-rose-500/10 p-3 text-sm text-rose-100">
+              <p>{qualityHold.message}</p>
+              <label className="mt-2 block text-xs">Motivo para publicar igual (queda registrado)
+                <textarea aria-label="Motivo para publicar igual" className="input-field mt-1 text-sm" rows="2" maxLength={1000} value={qualityReason} onChange={(event) => setQualityReason(event.target.value)} />
+              </label>
+              <button type="button" className="mt-2 rounded-lg bg-white/10 px-3 py-1.5 text-xs font-semibold" disabled={!qualityReason.trim() || approving} onClick={() => handleApprove({ lyrics: qualityHold.lyrics, background: qualityHold.background, reason: qualityReason.trim() })}>Aprobar igual</button>
+            </div>
+          )}
           <div className="flex flex-wrap gap-3">
             <button
-              onClick={handleApprove}
+              onClick={() => handleApprove()}
               // Delivery QC is informational until a report explicitly opts
               // into enforce mode. Legacy persisted reports can carry a stale
               // approval.blocked flag, which must not trap the editor.

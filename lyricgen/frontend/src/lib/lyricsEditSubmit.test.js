@@ -105,6 +105,19 @@ describe("translateBackendError", () => {
     expect(nested).toMatch(/La letra cambió/);
   });
 
+  it("shows the official-lyrics and background block with the backend detail", () => {
+    const lyrics = translateBackendError({
+      code: "official_lyrics_unresolved",
+      message: "Falta la frase «la misma mujer» cerca de 1:05.",
+    }, () => null);
+    const background = translateBackendError({
+      code: "sensitive_background_unresolved",
+      message: "El fondo muestra un arma.",
+    }, () => null);
+    expect(lyrics).toMatch(/1:05/);
+    expect(background).toMatch(/arma/);
+  });
+
   it("maps the 'no cached background' error to friendly Spanish copy", () => {
     const out = translateBackendError("No cached background available for job", () => null);
     expect(out).toMatch(/fondo cacheado/);

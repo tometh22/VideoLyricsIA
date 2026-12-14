@@ -248,6 +248,22 @@ export default function ChangeRequestsPanel({
     || null
   ), [filteredRequests, selectedId]);
 
+  const [qualityPreview, setQualityPreview] = useState(null);
+  useEffect(() => {
+    const jobId = selectedItem?.delivery?.job_id;
+    if (!jobId) {
+      setQualityPreview(null);
+      return undefined;
+    }
+    const abort = new AbortController();
+    let alive = true;
+    setQualityPreview(null);
+    fetchJson(`${API}/jobs/${encodeURIComponent(jobId)}/quality-gate`, { signal: abort.signal })
+      .then((view) => { if (alive) setQualityPreview(view && typeof view === "object" ? view : null); })
+      .catch(() => {});
+    return () => { alive = false; abort.abort(); };
+  }, [selectedItem?.delivery?.job_id]);
+
   const selectRequest = useCallback((id) => {
     setSelectedId(id);
     if (typeof window !== "undefined") {
@@ -310,6 +326,14 @@ export default function ChangeRequestsPanel({
     publishDeliveryUpdate(...withOverrides(
       [item.delivery?.job_id, item.delivery?.portal_id, item.id, item.publication], pointOverrides));
   }, [prepareProRes, publishDeliveryUpdate]);
+
+  const publishDespiteQuality = useCallback((item, qualityOverride) => {
+    if (!qualityOverride?.reason?.trim()) return;
+    publishDeliveryUpdate(
+      item.delivery?.job_id, item.delivery?.portal_id, item.id, item.publication,
+      undefined, undefined, qualityOverride,
+    );
+  }, [publishDeliveryUpdate]);
 
   // Resumen antes de publicar visto: reenviar la MISMA acción con su token.
   const confirmPublishReview = useCallback((review) => {
@@ -423,11 +447,13 @@ export default function ChangeRequestsPanel({
               resolving={crResolvingId === selectedItem.id}
               publishing={crPublishingId === selectedItem.id}
               actionNotice={crPublishNotice?.requestId === selectedItem.id ? crPublishNotice : null}
+              qualityPreview={qualityPreview}
               onResolve={(overrides) => resolveChangeRequest(...withOverrides([selectedItem.id, drafts[selectedItem.id]], overrides))}
               onConfirmPublication={(confirmedItems, textReview, overrides) => confirmChangeRequestPublication?.(
                 ...withOverrides([selectedItem.id, selectedItem.publication, confirmedItems, textReview], overrides))}
               onReopen={() => reopenChangeRequest(selectedItem.id)}
               onPublish={(overrides) => publishItem(selectedItem, overrides)}
+              onPublishDespiteQuality={(override) => publishDespiteQuality(selectedItem, override)}
               onPrepareOnly={() => prepareProRes(selectedItem.delivery?.job_id, selectedItem.id)}
               onReviewRender={() => reviewForRender(selectedItem.id)}
               onRefresh={() => refreshChangeRequests()}
@@ -490,8 +516,61 @@ export default function ChangeRequestsPanel({
   );
 }
 
+function QualityGateNotice({ preview, notice, publishing, onPublishAnyway }) {
+  const gate = notice?.qualityGate;
+  const blocked = Boolean(preview?.blocked || gate);
+  const alerts = [...(preview?.alerts || []), ...(gate?.items || [])];
+  const warnings = preview?.warnings || [];
+  const [reason, setReason] = useState("");
+  if (!blocked && !alerts.length && !warnings.length) return null;
+  const lyrics = Boolean(preview?.official_lyrics?.blocked || gate?.lyrics);
+  const background = Boolean(preview?.background?.blocked || gate?.background);
+  const lines = [...new Set(
+    [...alerts, ...warnings].map((item) => item?.message).filter(Boolean),
+  )].slice(0, 6);
+  return (
+    <div
+      role={blocked ? "alert" : "status"}
+      aria-label="Control de calidad"
+      className={`w-full rounded-lg p-3 text-caption ${blocked ? "bg-rose-500/10 text-rose-100" : "bg-amber-400/10 text-amber-100"}`}
+    >
+      <p className="font-semibold">
+        {blocked ? "Este corte no se puede publicar así" : "Aviso del control de calidad"}
+      </p>
+      {lines.map((line) => <p key={line} className="mt-1">{line}</p>)}
+      {blocked && (
+        <label className="mt-2 block text-xs">
+          Motivo para publicar igual (obligatorio; queda registrado)
+          <textarea
+            aria-label="Motivo para publicar igual"
+            className="mt-1 w-full rounded-lg bg-black/20 px-2 py-1 text-white"
+            maxLength={1000}
+            rows={2}
+            value={reason}
+            disabled={publishing}
+            onChange={(event) => setReason(event.target.value)}
+          />
+          <button
+            type="button"
+            className="mt-2 rounded-lg bg-white/10 px-3 py-1.5 font-semibold text-white disabled:opacity-50"
+            disabled={publishing || !reason.trim()}
+            onClick={() => onPublishAnyway?.({
+              lyrics,
+              background,
+              reason: reason.trim(),
+            })}
+          >
+            Publicar igual
+          </button>
+        </label>
+      )}
+    </div>
+  );
+}
+
 function ChangeRequestCard({
   item, draft, onDraftChange, resolving, publishing, actionNotice,
+  qualityPreview = null, onPublishDespiteQuality,
   onResolve, onConfirmPublication, onReopen, onPublish, onPrepareOnly, onReviewRender,
   proposalEnabled, proposalApplyEnabled, proposalBusy, proposal,
   onGenerateProposal, onLoadProposal, onAdjustProposal, onApplyProposal,
@@ -864,6 +943,12 @@ function ChangeRequestCard({
       </div>
 
       <footer className="sticky bottom-0 z-10 flex flex-wrap items-start justify-between gap-3 rounded-b-2xl border-t border-white/[0.08] bg-surface-2/95 px-4 py-3 shadow-[0_-18px_40px_rgba(0,0,0,0.24)] backdrop-blur sm:px-5">
+        <QualityGateNotice
+          preview={qualityPreview}
+          notice={actionNotice}
+          publishing={publishing}
+          onPublishAnyway={onPublishDespiteQuality}
+        />
         {actionNotice && <div role={actionNotice.tone === "error" ? "alert" : "status"}
           aria-label="Estado de la acción"
           className={`w-full rounded-lg p-3 text-caption ${actionNotice.tone === "error" ? "bg-red-500/10 text-red-200" : "bg-sky-500/10 text-sky-100"}`}>
