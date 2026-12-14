@@ -7131,9 +7131,63 @@ def _should_keep_certified_background(
         return False
     if _has_anatomy_violation(prior_validation_result):
         return False
+    if _validation_is_untrusted_recovery(prior_validation_result):
+        # ``passed: true`` here is the gradient-recovery marker, not a
+        # certification. Keeping those bytes replays the unsafe clip the
+        # cache still holds (incident 2026-12-14, "Lo Que Nos Mata").
+        return False
     if prior_validation_result.get("passed") is not True:
         return False
     return bool(asset_path and os.path.exists(asset_path))
+
+
+def _validation_is_untrusted_recovery(result: dict | None) -> bool:
+    """True when the stored verdict is a content-recovery marker, not a pass.
+
+    The edit path used to mark ``recovered_from_unsafe_generation`` and leave
+    the rejected clip in ``bg_r2_key_cached``. That row must not count as a
+    certified background for a later lyrics/typography/metadata reuse.
+    """
+    return bool(
+        isinstance(result, dict) and result.get("recovered_from_unsafe_generation")
+    )
+
+
+def _edit_recovers_rejected_background_by_regenerating(
+    edit_type: str,
+    scene_plan: dict | None,
+    *,
+    ai_generated: bool,
+    prior_validation_result: dict | None,
+) -> bool:
+    """Whether a decisive validation failure should call ``_ensure_background``.
+
+    Background edits already regenerate. Foreground edits (lyrics, typography,
+    metadata) normally reuse the cache, but a rejected AI cache — or one that
+    was only retained via ``recovered_from_unsafe_generation`` — is not a dead
+    end: regenerate the single background under the same safety rails. A
+    multi-scene storyboard stays on its own clip path, and a human upload is
+    not replaced with a Veo clip.
+    """
+    if isinstance(scene_plan, dict) and scene_plan.get("scenes"):
+        return False
+    if edit_type == "background":
+        return True
+    if edit_type not in _BACKGROUND_REUSE_EDIT_TYPES:
+        return False
+    return bool(ai_generated) or _validation_is_untrusted_recovery(
+        prior_validation_result
+    )
+
+
+def _unsafe_generation_fallback_name() -> str:
+    """Basename the never-degrade guard classifies as a content rejection.
+
+    Validation recovery must not share ``bg_edit_policy_fallback.mp4`` with
+    Veo/infra failures. That filename is the provider family, so a rejected
+    cache was reported as a background-service outage.
+    """
+    return _CONTENT_FALLBACK_BASENAME
 
 
 def _download_previously_certified_background(
@@ -11333,7 +11387,9 @@ BG_DEGRADE_FAMILY_CONTENT = "content"
 # El único fallback que produce el camino de RECHAZO DE CONTENIDO
 # (_write_safe_gradient_background con su filename default, tras validación +
 # re-roll rechazados). El resto de los *fallback.mp4 vienen de fallas de
-# proveedor/infra. Ver pipeline: la recuperación de validación usa el default.
+# proveedor/infra. La recuperación de validación en edits pasa por
+# _unsafe_generation_fallback_name(), que devuelve este basename: usar
+# bg_edit_policy_fallback.mp4 acá clasificaba el rechazo como outage.
 _CONTENT_FALLBACK_BASENAME = "bg_policy_safe_fallback.mp4"
 
 
@@ -21364,7 +21420,9 @@ def run_edit_pipeline(
             caller-supplied list (edit_params["segments"]). Re-renders
             video/short/thumbnail.  Cost: ~$0. After success, the new
             segments overwrite segments_json so subsequent edits see
-            the corrected version.
+            the corrected version. If that cached background fails
+            validation, an AI (or previously unsafe) single background
+            is regenerated instead of being replaced with a gradient.
         "metadata"   — PR C 2026-05-26. Keep cached background AND
             segments. The /edit handler already wrote the corrected
             artist/song_title to the DB row before enqueueing, so
@@ -22384,11 +22442,26 @@ def run_edit_pipeline(
                 _recover_edit_background = bool(
                     _edit_safety_policy["is_umg"] or _edit_ai_generated
                 )
-                if _recover_edit_background and edit_type == "background":
+                # A lyrics/typography/metadata edit used to stop here: the
+                # rejected cache was replaced with a gradient and the
+                # never-degrade guard then dead-ended the edit. Regenerate
+                # instead (fresh provider-cache namespace per attempt, so
+                # Retry is not a replay of the same unsafe clip).
+                if _recover_edit_background and _edit_recovers_rejected_background_by_regenerating(
+                    edit_type,
+                    scene_plan,
+                    ai_generated=_edit_ai_generated,
+                    prior_validation_result=_prior_validation_result,
+                ):
+                    _recovery_lyrics = " ".join(
+                        str(seg.get("text") or "")
+                        for seg in (segments or [])
+                        if isinstance(seg, dict)
+                    )
                     try:
                         _retry_path = _ensure_background(
                             style, job_dir,
-                            lyrics_text=lyrics_text, artist=artist,
+                            lyrics_text=_recovery_lyrics, artist=artist,
                             job_id=job_id, song_title=song_title,
                             genre=genre, concept=concept,
                             movement_style=movement_style,
@@ -22401,18 +22474,34 @@ def run_edit_pipeline(
                             atmospherics_policy=(
                                 _edit_safety_policy["atmospherics_policy"]
                             ),
-                            generation_nonce=f"edit-policy-recovery-{job_id}",
+                            generation_nonce=(
+                                f"edit-policy-recovery-{job_id}-"
+                                f"{os.urandom(4).hex()}"
+                            ),
                         )
                         if _retry_path and os.path.exists(_retry_path):
-                            _edit_validation_ok = _validate_background_asset_for_job(
-                                job_id,
-                                _retry_path,
-                                _edit_operator_prompt,
-                                ai_generated=True,
-                                failure_status=None,
-                            )
-                            if _edit_validation_ok:
+                            if _is_deterministic_fallback_bg(_retry_path):
+                                # Provider already degraded. Leave that file
+                                # in place so the guard classifies it as a
+                                # provider failure, and do not recache it
+                                # over the last real background.
                                 bg_image_path = _retry_path
+                                _pending_background_recache = False
+                                _edit_validation_ok = True
+                            else:
+                                _edit_validation_ok = _validate_background_asset_for_job(
+                                    job_id,
+                                    _retry_path,
+                                    _edit_operator_prompt,
+                                    ai_generated=True,
+                                    failure_status=None,
+                                )
+                                if _edit_validation_ok:
+                                    bg_image_path = _retry_path
+                                    _pending_background_recache = True
+                                    _edit_ai_generated = True
+                                    merged["background_ai_generated"] = True
+                                    bg_prelooped = False
                     except Exception as _edit_recovery_error:
                         _raise_if_job_timeout(_edit_recovery_error)
                         logger.warning(
@@ -22422,7 +22511,9 @@ def run_edit_pipeline(
 
                 if _recover_edit_background and not _edit_validation_ok:
                     bg_image_path = _write_safe_gradient_background(
-                        job_dir, style, filename="bg_edit_policy_fallback.mp4",
+                        job_dir,
+                        style,
+                        filename=_unsafe_generation_fallback_name(),
                     )
                     bg_prelooped = False
                     _edit_ai_generated = False

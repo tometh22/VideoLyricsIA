@@ -19784,6 +19784,48 @@ class RetryJobRequest(BaseModel):
     force_content_validation: bool = Field(default=False)
 
 
+def _retry_cached_background_is_reusable(
+    job,
+    previous_error: str,
+    previous_status: str,
+    *,
+    error_category: str = "",
+    validation_result: dict | None = None,
+) -> bool:
+    """Whether /retry may pass the cached background back into the pipeline.
+
+    A worker death should keep the background the operator already approved.
+    A content rejection must not: the cache is the asset that failed, and
+    reusing it makes Retry repeat the same validation failure. That includes
+    the never-degrade card (``background_attention:content``) and a cache that
+    was only retained with ``recovered_from_unsafe_generation`` — even when
+    the user-facing copy was mislabeled as a provider outage.
+
+    ``error_category`` and ``validation_result`` are the values from before
+    retry clears the row. Reading them off ``job`` afterwards is too late.
+    """
+    if not getattr(job, "bg_r2_key_cached", None):
+        return False
+    err = (previous_error or "").lower()
+    if (
+        "content policy" in err
+        or "guideline 15" in err
+        or previous_status == "validation_failed"
+    ):
+        return False
+    if str(error_category or "") == "background_attention:content":
+        return False
+    validation = validation_result if isinstance(validation_result, dict) else {}
+    if validation.get("recovered_from_unsafe_generation"):
+        return False
+    # A decisive rejection of the cached asset (a bird, a face, a logo).
+    # An inconclusive re-check (quota/timeout) still has passed=False but must
+    # keep the certified background — that is the La Funa incident.
+    if validation.get("passed") is False and not validation.get("inconclusive"):
+        return False
+    return True
+
+
 @app.post("/retry/{job_id}")
 async def retry_job(
     job_id: str,
@@ -19897,7 +19939,13 @@ async def retry_job(
     _previous_status = job.status
     # Same reasoning for job.error — read it before the reset so the
     # bg-preservation logic downstream can introspect the failure cause.
+    # validation_result is cleared a few lines below; the unsafe-recovery
+    # flag has to be snapshotted here or Retry reuses the rejected cache.
     _previous_error = job.error or ""
+    _previous_error_category = str(job.error_category or "")
+    _previous_validation = (
+        dict(job.validation_result) if isinstance(job.validation_result, dict) else {}
+    )
 
     # Freeze whether the persisted segments are an exact approved snapshot
     # BEFORE retry clears delivery approval fields/status. Campaign approval
@@ -20020,15 +20068,15 @@ async def retry_job(
     # 15 would just fail again. For every other error class (worker
     # death, R2 timeout, post-bg pipeline failure) the cached bg is the
     # right asset to reuse.
-    preserved_bg_r2_key = None
-    _err_lower = _previous_error.lower()
-    _bg_was_blamed = (
-        "content policy" in _err_lower
-        or "guideline 15" in _err_lower
-        or _previous_status == "validation_failed"
+    preserved_bg_r2_key = (
+        job.bg_r2_key_cached
+        if _retry_cached_background_is_reusable(
+            job, _previous_error, _previous_status,
+            error_category=_previous_error_category,
+            validation_result=_previous_validation,
+        )
+        else None
     )
-    if job.bg_r2_key_cached and not _bg_was_blamed:
-        preserved_bg_r2_key = job.bg_r2_key_cached
 
     # Forward render_params to the worker. Without this, /retry stripped
     # background_hint / concept / typography settings and the worker ran

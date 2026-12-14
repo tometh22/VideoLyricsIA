@@ -97,6 +97,107 @@ def _outbox_error_code(exc: Exception) -> str:
     return type(exc).__name__[:140] or "outbox_delivery_failed"
 
 
+def _outbox_retry_delay_seconds(attempts: int) -> int:
+    return min(300, max(5, 2 ** min(int(attempts), 8)))
+
+
+def _consumer_failure_code(exc: BaseException) -> str:
+    """Stable, secret-free code persisted when a consumer raises.
+
+    ``BackgroundDegraded.family`` is included so a later terminalization can
+    tell a content rejection from a provider outage without re-running the
+    pipeline. The exception message itself is never stored.
+    """
+    name = type(exc).__name__ or "Exception"
+    family = getattr(exc, "family", None)
+    if family in {"content", "provider"}:
+        return f"consumer_failed:{name}:{family}"[:140]
+    return f"consumer_failed:{name}"[:140]
+
+
+def _family_from_consumer_error(last_error: str | None) -> str | None:
+    text = str(last_error or "")
+    marker = "BackgroundDegraded:"
+    idx = text.find(marker)
+    if idx < 0:
+        return None
+    family = text[idx + len(marker):].split(":", 1)[0]
+    if family in {"content", "provider"}:
+        return family
+    return None
+
+
+def _surface_exhausted_outbox_job(
+    job_id: str,
+    *,
+    family: str | None = None,
+    event_type: str = "",
+) -> None:
+    """Leave a user-visible terminal job state when the outbox gives up.
+
+    The RQ failure callback only runs when that job's own retries are
+    exhausted. A later retry that finds the event already ``failed`` returns
+    without entering the pipeline, so the callback never fires — the row has
+    to be terminal here. A success-shaped status is left alone.
+
+    A content rejection that was mislabeled as a provider outage (the
+    fallback filename bug) is corrected when the stored verdict says the
+    cache was kept via ``recovered_from_unsafe_generation``.
+    """
+    from database import Job, SessionLocal
+    from job_states import ACTIVE_STATUSES
+    from jobs import update_job
+
+    db = SessionLocal()
+    try:
+        job = db.query(Job).filter(Job.job_id == job_id).first()
+        if job is None:
+            return
+        status = str(job.status or "")
+        validation = job.validation_result if isinstance(job.validation_result, dict) else {}
+        unsafe_content = bool(validation.get("recovered_from_unsafe_generation"))
+        error_text = str(job.error or "")
+    finally:
+        db.close()
+
+    wants_content = family == "content" or unsafe_content
+    in_flight = status in ACTIVE_STATUSES
+    misleading_provider = wants_content and error_text.startswith(
+        "El servicio de fondos tuvo una interrupción momentánea"
+    )
+    if not in_flight and not misleading_provider:
+        return
+
+    if wants_content or family == "provider":
+        from queue_jobs import BG_ATTENTION_CATEGORY_PREFIX, _BG_ATTENTION_COPY
+
+        fam = "content" if wants_content else "provider"
+        code = (
+            "pipeline_background_attention"
+            if event_type == "pipeline.enqueue"
+            else "edit_background_attention"
+        )
+        update_job(
+            job_id,
+            status="error",
+            error=_BG_ATTENTION_COPY[fam][:500],
+            error_category=f"{BG_ATTENTION_CATEGORY_PREFIX}:{fam}",
+            error_code=code,
+        )
+        return
+    if not in_flight:
+        return
+    update_job(
+        job_id,
+        status="error",
+        error=(
+            "No pudimos completar el cambio después de varios intentos. "
+            "Tu trabajo está guardado — podés reintentar."
+        )[:500],
+        error_code="outbox_attempts_exhausted",
+    )
+
+
 def create_outbox_event(
     db,
     *,
@@ -363,6 +464,31 @@ def dispatch_outbox_event(
             return {"status": event.status, "event_id": event_id, "deduplicated": True}
         if _aware(event.available_at) and _aware(event.available_at) > _now():
             return {"status": "deferred", "event_id": event_id}
+        # The cap also applies when a previous consumer failure (or a stale
+        # claim) put the row back to pending. Without this, a successful
+        # republish never consults JOB_OUTBOX_MAX_ATTEMPTS.
+        if int(event.attempts or 0) >= _outbox_max_attempts():
+            event.status = "failed"
+            event.last_error = (
+                f"{event.last_error or 'attempts_exhausted'}:attempts={event.attempts}"
+            )[:160]
+            event.available_at = _now()
+            job_id = event.job_id
+            event_type = str(event.event_type or "")
+            family = _family_from_consumer_error(event.last_error)
+            db.commit()
+            try:
+                _surface_exhausted_outbox_job(
+                    job_id, family=family, event_type=event_type,
+                )
+            except Exception:
+                logger.exception(
+                    "[OUTBOX] could not surface exhausted event %s", event_id,
+                )
+            return {
+                "status": "failed", "event_id": event_id,
+                "error": "attempts_exhausted", "attempts": event.attempts,
+            }
         try:
             rq_id = _publish(
                 event,
@@ -379,7 +505,7 @@ def dispatch_outbox_event(
                 event.status = "pending"
                 event.last_error = error_code
                 event.available_at = _now() + timedelta(
-                    seconds=min(300, max(5, 2 ** min(event.attempts, 8))),
+                    seconds=_outbox_retry_delay_seconds(event.attempts),
                 )
             else:
                 # ``skipped`` is intentional for advisory quality rollouts;
@@ -389,7 +515,18 @@ def dispatch_outbox_event(
                     f"{error_code}:attempts={event.attempts}"
                 )[:160]
                 event.available_at = _now()
+            terminal_job_id = event.job_id if event.status == "failed" else ""
+            terminal_type = str(event.event_type or "")
             db.commit()
+            if terminal_job_id:
+                try:
+                    _surface_exhausted_outbox_job(
+                        terminal_job_id, event_type=terminal_type,
+                    )
+                except Exception:
+                    logger.exception(
+                        "[OUTBOX] could not surface failed publish %s", event_id,
+                    )
             if raise_on_error:
                 raise
             return {
@@ -420,14 +557,39 @@ def dispatch_pending_outbox_events(*, limit: int = 50) -> dict:
             JobOutboxEvent.status == "processing",
             JobOutboxEvent.processing_at < stale_cutoff,
         ).with_for_update().all()
+        exhausted_stale: list[tuple[str, str, str | None]] = []
         for event in stale:
-            event.status = "pending"
             event.processing_at = None
             event.processing_token = None
             event.available_at = _now()
-            event.last_error = "stale_consumer_recovered"
+            if int(event.attempts or 0) >= _outbox_max_attempts():
+                # A dead worker must not republish an event that already
+                # burned its attempts. Same cap as a consumer exception.
+                event.status = "failed"
+                event.last_error = (
+                    f"{event.last_error or 'stale_consumer_exhausted'}:"
+                    f"attempts={event.attempts}"
+                )[:160]
+                exhausted_stale.append(
+                    (event.job_id, str(event.event_type or ""), event.last_error)
+                )
+            else:
+                event.status = "pending"
+                event.last_error = "stale_consumer_recovered"
         if stale:
             db.commit()
+        for job_id, event_type, last_error in exhausted_stale:
+            try:
+                _surface_exhausted_outbox_job(
+                    job_id,
+                    family=_family_from_consumer_error(last_error),
+                    event_type=event_type,
+                )
+            except Exception:
+                logger.exception(
+                    "[OUTBOX] could not surface stale exhausted event job=%s",
+                    job_id,
+                )
         ids = [row.id for row in (
             db.query(JobOutboxEvent)
             .filter(
@@ -471,6 +633,14 @@ def _claim_outbox_consumer(
             return "invalid"
         if event.status == "consumed":
             return "consumed"
+        # failed/skipped are terminal. Reclaiming them is what turned a
+        # bounded RQ retry into an infinite reconciler loop: the consumer
+        # put the row back to pending, the reconciler published a new job,
+        # and this claim incremented attempts with no ceiling.
+        if event.status == "failed":
+            return "failed"
+        if event.status == "skipped":
+            return "skipped"
         processing_at = _aware(event.processing_at)
         if (
             event.status == "processing"
@@ -489,8 +659,21 @@ def _claim_outbox_consumer(
 
 
 def _finish_outbox_consumer(
-    event_id: str, dedupe_key: str, token: str, *, success: bool,
-) -> bool:
+    event_id: str,
+    dedupe_key: str,
+    token: str,
+    *,
+    success: bool,
+    error_code: str | None = None,
+) -> str:
+    """Finish a claim. Returns the resulting status, or "" if the token lost.
+
+    A consumer failure used to unconditionally return the row to ``pending``
+    with ``available_at = now``. The reconciler then republished it, and the
+    attempt cap was only consulted when ``_publish`` itself raised — so a
+    pipeline that kept raising (BackgroundDegraded on a bad cached
+    background) retried for hours.
+    """
     from database import JobOutboxEvent, SessionLocal
 
     db = SessionLocal()
@@ -503,7 +686,7 @@ def _finish_outbox_consumer(
             or str(event.dedupe_key) != str(dedupe_key)
             or str(event.processing_token or "") != str(token)
         ):
-            return False
+            return ""
         event.processing_at = None
         event.processing_token = None
         if success:
@@ -511,13 +694,29 @@ def _finish_outbox_consumer(
             event.consumed_at = _now()
             event.last_error = None
         else:
-            # The deterministic RQ job is still the delivery identity. A
-            # reconciler can safely rediscover it or publish it after a crash.
-            event.status = "pending"
-            event.available_at = _now()
-            event.last_error = "consumer_failed"
+            code = (error_code or "consumer_failed")[:140]
+            attempts = int(event.attempts or 0)
+            if attempts >= _outbox_max_attempts():
+                event.status = "failed"
+                event.last_error = f"{code}:attempts={attempts}"[:160]
+                event.available_at = _now()
+                logger.error(
+                    "[OUTBOX] event %s exhausted after %s attempts (%s)",
+                    event_id, attempts, event.last_error,
+                )
+            else:
+                # RQ still retries this same job id. Hold the reconciler off
+                # for the backoff window so it does not publish a second
+                # copy while those retries are in flight. When the window
+                # passes and the row is still pending, republish is allowed
+                # until the cap above.
+                event.status = "pending"
+                event.last_error = code
+                event.available_at = _now() + timedelta(
+                    seconds=_outbox_retry_delay_seconds(attempts),
+                )
         db.commit()
-        return True
+        return str(event.status)
     finally:
         db.close()
 
@@ -538,6 +737,11 @@ def run_outbox_edit_pipeline(
     )
     if claim == "consumed":
         return {"status": "already_consumed", "event_id": event_id}
+    if claim == "failed":
+        _surface_terminal_outbox_claim(job_id, event_id, "edit.enqueue")
+        return {"status": "failed", "event_id": event_id}
+    if claim == "skipped":
+        return {"status": "skipped", "event_id": event_id}
     if claim == "busy":
         raise RuntimeError("outbox_consumer_busy")
     if claim != "claimed":
@@ -547,10 +751,27 @@ def run_outbox_edit_pipeline(
         result = run_edit_pipeline(
             job_id, edit_type, dict(edit_params or {}), policy_fingerprint,
         )
-    except BaseException:
-        _finish_outbox_consumer(
+    except BaseException as exc:
+        final = _finish_outbox_consumer(
             event_id, dedupe_key, token, success=False,
+            error_code=_consumer_failure_code(exc),
         )
+        if final == "failed":
+            family = (
+                getattr(exc, "family", None)
+                if type(exc).__name__ == "BackgroundDegraded"
+                else None
+            )
+            try:
+                _surface_exhausted_outbox_job(
+                    job_id,
+                    family=family if family in {"content", "provider"} else None,
+                    event_type="edit.enqueue",
+                )
+            except Exception:
+                logger.exception(
+                    "[OUTBOX] could not surface exhausted edit %s", event_id,
+                )
         raise
     _finish_outbox_consumer(event_id, dedupe_key, token, success=True)
     return result
@@ -568,6 +789,13 @@ def _run_outbox_job(
     claim = _claim_outbox_consumer(event_id, dedupe_key, token)
     if claim == "consumed":
         return {"status": "already_consumed", "event_id": event_id}
+    if claim == "failed":
+        _surface_terminal_outbox_claim(
+            job_id, event_id, f"{kind}.enqueue",
+        )
+        return {"status": "failed", "event_id": event_id}
+    if claim == "skipped":
+        return {"status": "skipped", "event_id": event_id}
     if claim == "busy":
         raise RuntimeError("outbox_consumer_busy")
     if claim != "claimed":
@@ -576,11 +804,58 @@ def _run_outbox_job(
         from jobs import bind_job_attempt
         with bind_job_attempt(kind, event_id):
             result = callback()
-    except BaseException:
-        _finish_outbox_consumer(event_id, dedupe_key, token, success=False)
+    except BaseException as exc:
+        final = _finish_outbox_consumer(
+            event_id, dedupe_key, token, success=False,
+            error_code=_consumer_failure_code(exc),
+        )
+        if final == "failed":
+            family = (
+                getattr(exc, "family", None)
+                if type(exc).__name__ == "BackgroundDegraded"
+                else None
+            )
+            try:
+                _surface_exhausted_outbox_job(
+                    job_id,
+                    family=family if family in {"content", "provider"} else None,
+                    event_type=f"{kind}.enqueue",
+                )
+            except Exception:
+                logger.exception(
+                    "[OUTBOX] could not surface exhausted %s %s", kind, event_id,
+                )
         raise
     _finish_outbox_consumer(event_id, dedupe_key, token, success=True)
     return result
+
+
+def _surface_terminal_outbox_claim(job_id: str, event_id: str, event_type: str) -> None:
+    """A retry that arrives after the event is already failed must not re-enter.
+
+    The attempt that crossed the cap already recorded the failure. This call
+    only fills in the user-visible job state if that attempt died before it
+    could, using the family persisted on the outbox row.
+    """
+    from database import JobOutboxEvent, SessionLocal
+
+    db = SessionLocal()
+    try:
+        event = db.query(JobOutboxEvent).filter(JobOutboxEvent.id == event_id).first()
+        last_error = event.last_error if event is not None else None
+        stored_type = str(event.event_type or event_type) if event is not None else event_type
+    finally:
+        db.close()
+    try:
+        _surface_exhausted_outbox_job(
+            job_id,
+            family=_family_from_consumer_error(last_error),
+            event_type=stored_type,
+        )
+    except Exception:
+        logger.exception(
+            "[OUTBOX] could not surface terminal claim %s", event_id,
+        )
 
 
 def run_outbox_pipeline(
