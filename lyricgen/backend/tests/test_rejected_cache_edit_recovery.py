@@ -366,3 +366,342 @@ def test_retry_endpoint_does_not_reuse_an_unsafe_cached_background(
     finally:
         db.query(JobModel).filter(JobModel.job_id == jid).delete(synchronize_session=False)
         db.commit()
+
+
+def test_pipeline_binds_lyrics_before_the_human_background_branch():
+    import inspect
+
+    lyrics, title = p._pipeline_lyric_context(
+        [{"text": "lo que"}, {"text": "nos mata"}],
+        song_title="Lo Que Nos Mata",
+        mp3_path="/tmp/Artist - Lo Que Nos Mata.mp3",
+    )
+    assert lyrics == "lo que nos mata"
+    assert title == "Lo Que Nos Mata"
+    src = inspect.getsource(p.run_pipeline)
+    assert src.index("_pipeline_lyric_context(") < src.index(
+        "Using human-provided background"
+    )
+    recovery = src.index("policy-recovery-{job_id}-")
+    assert "os.urandom(4).hex()" in src[recovery:recovery + 200]
+    gradient = src.index(
+        "bg_image_path = _write_safe_gradient_background(\n"
+        "                            job_dir,\n"
+        "                            style,\n"
+        "                        )"
+    )
+    assert "_background_is_deterministic_fallback = True" in src[
+        gradient:gradient + 350
+    ]
+    assert "_may_cache_background_asset(" in src
+    assert "bg_r2_key_cached=None" in src
+    done = src.index("if from_retry:")
+    assert '_done_fields["edit_count"] = 0' in src[done:done + 700]
+    guard = src.index("_guard_against_degraded_delivery(")
+    assert "_abandon_if_pipeline_superseded(job_id)" in src[guard - 600:guard]
+
+
+def test_a_gradient_is_not_a_cacheable_or_human_background():
+    assert p._may_cache_background_asset(
+        "/tmp/job/bg_policy_safe_fallback.mp4",
+        is_deterministic_fallback=True,
+    ) is False
+    assert p._may_cache_background_asset(
+        "/tmp/job/bg_initial_policy_fallback.mp4",
+        is_deterministic_fallback=False,
+    ) is False
+    assert p._may_cache_background_asset(
+        "/tmp/job/veo.mp4", is_deterministic_fallback=False,
+    ) is True
+    # A look that paints its own frame is a real cached asset, not a
+    # policy fallback. Its name does not end in fallback.mp4.
+    assert p._may_cache_background_asset(
+        "/tmp/job/bg_look_owned.mp4", is_deterministic_fallback=False,
+    ) is True
+    assert p._preserved_background_is_fallback(
+        "/tmp/job/bg_cached.mp4",
+        "backgrounds/job/bg_cached.mp4",
+        {"background_deterministic_fallback": True},
+    ) is True
+    assert p._preserved_background_is_fallback(
+        "/tmp/job/bg_policy_safe_fallback.mp4",
+        "backgrounds/job/bg_cached.mp4",
+        {},
+    ) is True
+    assert p._preserved_background_is_fallback(
+        "/tmp/job/bg_custom.mp4",
+        "backgrounds/job/bg_custom.mp4",
+        {"background_deterministic_fallback": True},
+    ) is False
+    assert p._preserved_background_is_fallback(
+        "/tmp/job/bg_cached.mp4",
+        "backgrounds/job/bg_cached.mp4",
+        {"background_ai_generated": True},
+    ) is False
+
+
+def test_retry_refuses_a_cached_gradient(monkeypatch):
+    from main import _retry_cached_background_is_reusable
+
+    flagged = JobModel(
+        bg_r2_key_cached="backgrounds/job/bg_cached.mp4",
+        render_params={"background_deterministic_fallback": True},
+    )
+    assert _retry_cached_background_is_reusable(
+        flagged, "worker died mid-render", "error",
+    ) is False
+    named = JobModel(
+        bg_r2_key_cached="backgrounds/job/bg_policy_safe_fallback.mp4",
+    )
+    assert _retry_cached_background_is_reusable(
+        named, "worker died mid-render", "error",
+    ) is False
+    scoped = JobModel(bg_r2_key_cached="backgrounds/job/bg_cached.mp4")
+    assert _retry_cached_background_is_reusable(
+        scoped, "worker died mid-render", "error",
+        validation_result={"validation_scope": "deterministic_local_fallback"},
+    ) is False
+
+
+def test_claim_at_the_cap_does_not_rerun_and_tells_the_user(monkeypatch):
+    job_id, event_id, dedupe = _seed_edit_event(
+        attempts=5, job_status="processing",
+    )
+    monkeypatch.setenv("JOB_OUTBOX_MAX_ATTEMPTS", "2")
+    calls = {"n": 0}
+
+    def _run(*_a, **_k):
+        calls["n"] += 1
+        return {"status": "ok"}
+
+    monkeypatch.setattr("pipeline.run_edit_pipeline", _run)
+    result = transactional_outbox.run_outbox_edit_pipeline(
+        job_id, event_id, dedupe, "lyrics", {}, "policy",
+    )
+    assert result["status"] == "failed"
+    assert calls["n"] == 0
+    db = SessionLocal()
+    try:
+        event = db.query(JobOutboxEvent).filter(JobOutboxEvent.id == event_id).one()
+        job = db.query(Job).filter(Job.job_id == job_id).one()
+        assert event.status == "failed"
+        assert job.status == "error"
+        assert job.error
+        assert "reintentar" in job.error.lower()
+    finally:
+        db.close()
+
+
+def test_a_newer_pipeline_is_not_rerun_by_the_old_event():
+    from jobs import bind_job_attempt
+    from transactional_outbox import create_pipeline_outbox_event
+
+    job_id, first_id, first_key = _seed_edit_event(job_status="queued")
+    db = SessionLocal()
+    try:
+        job = db.query(Job).filter(Job.job_id == job_id).one()
+        # The seed row is an edit. Replace the publication under test with
+        # two pipeline attempts; the second is the one /retry committed.
+        db.query(JobOutboxEvent).filter(JobOutboxEvent.id == first_id).delete()
+        first = create_pipeline_outbox_event(
+            db, job=job, purpose="generate", mp3_path=None, artist="Test",
+            style="oscuro", plan="100", tenant_id="outbox-tests",
+            pipeline_kwargs={},
+        )
+        second = create_pipeline_outbox_event(
+            db, job=job, purpose="retry", mp3_path=None, artist="Test",
+            style="oscuro", plan="100", tenant_id="outbox-tests",
+            pipeline_kwargs={"from_retry": True},
+        )
+        first_id, first_key = first.id, first.dedupe_key
+        second_id = second.id
+        job.status = "processing"
+        db.commit()
+    finally:
+        db.close()
+
+    calls = {"n": 0}
+
+    def _run():
+        calls["n"] += 1
+        return {"status": "ok"}
+
+    result = transactional_outbox._run_outbox_job(
+        kind="pipeline", job_id=job_id, event_id=first_id,
+        dedupe_key=first_key, callback=_run,
+    )
+    assert result["status"] == "superseded"
+    assert calls["n"] == 0
+    db = SessionLocal()
+    try:
+        event = db.query(JobOutboxEvent).filter(JobOutboxEvent.id == first_id).one()
+        job = db.query(Job).filter(Job.job_id == job_id).one()
+        assert event.status == "skipped"
+        assert event.last_error == "superseded_by_newer_attempt"
+        assert job.status == "processing"
+        assert job.active_pipeline_attempt_id == second_id
+        with bind_job_attempt("pipeline", first_id):
+            with pytest.raises(p.AttemptSuperseded):
+                p._abandon_if_pipeline_superseded(job_id)
+    finally:
+        db.close()
+
+
+def test_in_flight_superseded_worker_does_not_fail_the_replacement(monkeypatch):
+    from transactional_outbox import create_pipeline_outbox_event
+
+    job_id, _edit_id, _edit_key = _seed_edit_event(job_status="processing")
+    db = SessionLocal()
+    try:
+        job = db.query(Job).filter(Job.job_id == job_id).one()
+        db.query(JobOutboxEvent).filter(JobOutboxEvent.job_id == job_id).delete()
+        event = create_pipeline_outbox_event(
+            db, job=job, purpose="generate", mp3_path=None, artist="Test",
+            style="oscuro", plan="100", tenant_id="outbox-tests",
+            pipeline_kwargs={},
+        )
+        event_id, dedupe = event.id, event.dedupe_key
+        job.status = "processing"
+        job.error = None
+        db.commit()
+    finally:
+        db.close()
+
+    def _lose():
+        raise p.AttemptSuperseded("replaced")
+
+    result = transactional_outbox._run_outbox_job(
+        kind="pipeline", job_id=job_id, event_id=event_id,
+        dedupe_key=dedupe, callback=_lose,
+    )
+    assert result["status"] == "superseded"
+    db = SessionLocal()
+    try:
+        event = db.query(JobOutboxEvent).filter(JobOutboxEvent.id == event_id).one()
+        job = db.query(Job).filter(Job.job_id == job_id).one()
+        assert event.status == "skipped"
+        assert job.status == "processing"
+        assert job.error is None
+    finally:
+        db.close()
+
+
+def test_failed_edit_does_not_clobber_a_newer_pipeline():
+    from transactional_outbox import create_pipeline_outbox_event
+
+    job_id, event_id, dedupe = _seed_edit_event(
+        status="failed", job_status="processing",
+    )
+    db = SessionLocal()
+    try:
+        job = db.query(Job).filter(Job.job_id == job_id).one()
+        edit = db.query(JobOutboxEvent).filter(JobOutboxEvent.id == event_id).one()
+        edit.created_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+        edit.last_error = "consumer_failed:BackgroundDegraded:content"
+        job.status = "processing"
+        job.error = None
+        job.error_category = None
+        create_pipeline_outbox_event(
+            db, job=job, purpose="retry", mp3_path=None, artist="Test",
+            style="oscuro", plan="100", tenant_id="outbox-tests",
+            pipeline_kwargs={"from_retry": True},
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    result = transactional_outbox.run_outbox_edit_pipeline(
+        job_id, event_id, dedupe, "lyrics", {}, "policy",
+    )
+    assert result["status"] == "failed"
+    db = SessionLocal()
+    try:
+        job = db.query(Job).filter(Job.job_id == job_id).one()
+        assert job.status == "processing"
+        assert job.error is None
+        assert job.error_category is None
+    finally:
+        db.close()
+
+
+def test_quality_exhaustion_does_not_fail_the_render(monkeypatch):
+    from auth import create_user
+    from database import User
+
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.username == "admin").first()
+        if user is None:
+            user = create_user(
+                db, "admin", "testadmin123", None, role="admin",
+                tenant_id="default", plan="unlimited", enforce_reserved=False,
+            )
+        job_id = uuid.uuid4().hex[:12]
+        db.add(Job(
+            job_id=job_id, user_id=user.id, tenant_id="outbox-tests",
+            artist="Test", song_title="Lo Que Nos Mata", filename="song.wav",
+            status="processing",
+        ))
+        db.flush()
+        event = transactional_outbox.create_outbox_event(
+            db, job_id=job_id, event_type="quality.enqueue",
+            dedupe_key=f"quality-cap:{job_id}",
+            payload={"expected_revision": 1},
+        )
+        event_id = event.id
+        db.commit()
+    finally:
+        db.close()
+    monkeypatch.setenv("JOB_OUTBOX_MAX_ATTEMPTS", "1")
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("redis down")
+
+    monkeypatch.setattr(transactional_outbox, "_publish", _boom)
+    result = transactional_outbox.dispatch_outbox_event(event_id)
+    assert result["status"] == "failed"
+    db = SessionLocal()
+    try:
+        job = db.query(Job).filter(Job.job_id == job_id).one()
+        event = db.query(JobOutboxEvent).filter(JobOutboxEvent.id == event_id).one()
+        assert event.status == "failed"
+        assert job.status == "processing"
+        assert job.error is None
+    finally:
+        db.close()
+
+
+def test_superseded_worker_does_not_hide_the_previous_cut(monkeypatch):
+    from jobs import bind_job_attempt
+    from transactional_outbox import create_pipeline_outbox_event
+
+    job_id, _edit_id, _edit_key = _seed_edit_event(job_status="processing")
+    db = SessionLocal()
+    try:
+        job = db.query(Job).filter(Job.job_id == job_id).one()
+        db.query(JobOutboxEvent).filter(JobOutboxEvent.job_id == job_id).delete()
+        first = create_pipeline_outbox_event(
+            db, job=job, purpose="generate", mp3_path=None, artist="Test",
+            style="oscuro", plan="100", tenant_id="outbox-tests",
+            pipeline_kwargs={},
+        )
+        second = create_pipeline_outbox_event(
+            db, job=job, purpose="retry", mp3_path=None, artist="Test",
+            style="oscuro", plan="100", tenant_id="outbox-tests",
+            pipeline_kwargs={},
+        )
+        first_id, second_id = first.id, second.id
+        db.commit()
+    finally:
+        db.close()
+    marked = []
+    monkeypatch.setattr(
+        "delivery_freshness.mark_deliveries_stale",
+        lambda job_id, reason: marked.append((job_id, reason)) or 1,
+    )
+    with bind_job_attempt("pipeline", first_id):
+        p._release_preserved_delivery(job_id)
+    assert marked == []
+    with bind_job_attempt("pipeline", second_id):
+        p._release_preserved_delivery(job_id)
+    assert marked == [(job_id, "edit_failed")]

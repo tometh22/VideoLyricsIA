@@ -1,13 +1,15 @@
 """Tests para POST /retry/{job_id}:
-1. Resetea job.edit_count a 0 (sin esto job stuck en límite tras retry).
+1. El corte anterior, la aprobación y edit_count sobreviven al enqueue.
+   El reset a 0 ocurre solo cuando el render nuevo termina (from_retry).
 2. AuditLog captura previous_status REAL (no "processing" tras mutate).
 """
 
+from datetime import datetime, timezone
 import uuid
 
 import pytest
 
-from database import Job as JobModel, AuditLog
+from database import Job as JobModel, AuditLog, JobOutboxEvent
 
 
 @pytest.fixture(autouse=True)
@@ -42,11 +44,27 @@ def _create_error_job(db, edit_count: int = 3, tenant_id: str = "default"):
     return job_id
 
 
-def test_retry_resets_edit_count_to_zero(client, admin_token, db):
-    """Job en error con edit_count=3 → /retry → edit_count=0 en DB.
-    Sin este reset, el job retried queda bloqueado para nuevos edits
-    porque el límite ya está consumido."""
+def test_retry_keeps_the_previous_cut_until_the_new_render_succeeds(
+    client, admin_token, db,
+):
+    """Enqueue must not wipe lyric_video / short / thumbnail, the approval
+    or the edit budget. run_pipeline(from_retry=True) resets the budget
+    only after the new files land, so a job at the edit limit is not
+    stuck once the retry actually succeeds."""
     job_id = _create_error_job(db, edit_count=3)
+    row = db.query(JobModel).filter(JobModel.job_id == job_id).one()
+    row.approved_by = 1
+    row.approved_at = datetime.now(timezone.utc)
+    row.completed_at = datetime.now(timezone.utc)
+    row.video_url = f"/outputs/{job_id}/lyric_video.mp4"
+    row.short_url = f"/outputs/{job_id}/short.mp4"
+    row.thumbnail_url = f"/outputs/{job_id}/thumbnail.jpg"
+    row.s3_keys = {
+        "video": f"outputs/{job_id}/lyric_video.mp4",
+        "short": f"outputs/{job_id}/short.mp4",
+        "thumbnail": f"outputs/{job_id}/thumbnail.jpg",
+    }
+    db.commit()
 
     res = client.post(
         f"/retry/{job_id}",
@@ -57,11 +75,21 @@ def test_retry_resets_edit_count_to_zero(client, admin_token, db):
     db.expire_all()
     fresh = db.query(JobModel).filter(JobModel.job_id == job_id).first()
     assert fresh is not None
-    assert fresh.edit_count == 0, (
-        f"edit_count debería resetearse a 0 tras retry, quedó en {fresh.edit_count}. "
-        f"Sin esto el job no puede ser re-editado."
-    )
     assert fresh.status == "processing"
+    assert fresh.edit_count == 3
+    assert fresh.approved_by == 1
+    assert fresh.approved_at is not None
+    assert fresh.completed_at is not None
+    assert fresh.video_url.endswith("lyric_video.mp4")
+    assert fresh.short_url.endswith("short.mp4")
+    assert fresh.thumbnail_url.endswith("thumbnail.jpg")
+    assert fresh.s3_keys["video"].endswith("lyric_video.mp4")
+    event = (
+        db.query(JobOutboxEvent)
+        .filter(JobOutboxEvent.job_id == job_id)
+        .one()
+    )
+    assert event.payload["pipeline_kwargs"]["from_retry"] is True
 
 
 def test_retry_audit_log_captures_actual_previous_status(client, admin_token, db):

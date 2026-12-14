@@ -127,9 +127,75 @@ def _family_from_consumer_error(last_error: str | None) -> str | None:
     return None
 
 
+_LIFECYCLE_EVENT_TYPES = frozenset({
+    "edit.enqueue",
+    "pipeline.enqueue",
+    "transcription.enqueue",
+})
+_ATTEMPT_COLUMN_BY_EVENT = {
+    "pipeline.enqueue": "active_pipeline_attempt_id",
+    "transcription.enqueue": "active_transcription_attempt_id",
+}
+
+
+def event_owns_terminal_update(db, job, event_id: str, event_type: str) -> bool:
+    """Whether failing this event may change the user-visible job status.
+
+    Quality and correction publications are advisory. Pipeline and
+    transcription events own the row only while ``active_*_attempt_id``
+    still points at them. An edit owns it until a later lifecycle event
+    (another edit, or a /retry pipeline) exists. The check runs under
+    ``update_job``'s row lock.
+    """
+    if event_type not in _LIFECYCLE_EVENT_TYPES:
+        return False
+    column = _ATTEMPT_COLUMN_BY_EVENT.get(event_type)
+    if column is not None:
+        owner = str(getattr(job, column, "") or "")
+        if owner and owner != str(event_id):
+            return False
+    from database import JobOutboxEvent
+
+    event = db.query(JobOutboxEvent).filter(
+        JobOutboxEvent.id == str(event_id),
+    ).first()
+    if event is None or event.job_id != job.job_id:
+        return False
+    later = (
+        db.query(JobOutboxEvent.id)
+        .filter(
+            JobOutboxEvent.job_id == job.job_id,
+            JobOutboxEvent.id != str(event_id),
+            JobOutboxEvent.event_type.in_(tuple(_LIFECYCLE_EVENT_TYPES)),
+            JobOutboxEvent.created_at > event.created_at,
+        )
+        .first()
+    )
+    return later is None
+
+
+def _event_is_superseded(db, event) -> bool:
+    """True when a newer lifecycle publication already owns this job.
+
+    Advisory events (quality, correction) are not lifecycle owners and are
+    never treated as superseded here.
+    """
+    if str(event.event_type or "") not in _LIFECYCLE_EVENT_TYPES:
+        return False
+    from database import Job
+
+    job = db.query(Job).filter(Job.job_id == event.job_id).first()
+    if job is None:
+        return False
+    return not event_owns_terminal_update(
+        db, job, str(event.id), str(event.event_type or ""),
+    )
+
+
 def _surface_exhausted_outbox_job(
     job_id: str,
     *,
+    event_id: str,
     family: str | None = None,
     event_type: str = "",
 ) -> None:
@@ -143,15 +209,25 @@ def _surface_exhausted_outbox_job(
     A content rejection that was mislabeled as a provider outage (the
     fallback filename bug) is corrected when the stored verdict says the
     cache was kept via ``recovered_from_unsafe_generation``.
+
+    The write is fenced to ``event_id``. A quality publication, or a
+    pipeline attempt that a newer /retry already replaced, must not mark
+    that replacement as error.
     """
     from database import Job, SessionLocal
     from job_states import ACTIVE_STATUSES
-    from jobs import update_job
+    from jobs import bind_terminal_outbox_fence, update_job
 
     db = SessionLocal()
     try:
         job = db.query(Job).filter(Job.job_id == job_id).first()
         if job is None:
+            return
+        if not event_owns_terminal_update(db, job, event_id, event_type):
+            logger.info(
+                "[OUTBOX] exhausted event %s (%s) does not own job %s",
+                event_id, event_type, job_id,
+            )
             return
         status = str(job.status or "")
         validation = job.validation_result if isinstance(job.validation_result, dict) else {}
@@ -168,34 +244,35 @@ def _surface_exhausted_outbox_job(
     if not in_flight and not misleading_provider:
         return
 
-    if wants_content or family == "provider":
-        from queue_jobs import BG_ATTENTION_CATEGORY_PREFIX, _BG_ATTENTION_COPY
+    with bind_terminal_outbox_fence(event_id, event_type):
+        if wants_content or family == "provider":
+            from queue_jobs import BG_ATTENTION_CATEGORY_PREFIX, _BG_ATTENTION_COPY
 
-        fam = "content" if wants_content else "provider"
-        code = (
-            "pipeline_background_attention"
-            if event_type == "pipeline.enqueue"
-            else "edit_background_attention"
-        )
+            fam = "content" if wants_content else "provider"
+            code = (
+                "pipeline_background_attention"
+                if event_type == "pipeline.enqueue"
+                else "edit_background_attention"
+            )
+            update_job(
+                job_id,
+                status="error",
+                error=_BG_ATTENTION_COPY[fam][:500],
+                error_category=f"{BG_ATTENTION_CATEGORY_PREFIX}:{fam}",
+                error_code=code,
+            )
+            return
+        if not in_flight:
+            return
         update_job(
             job_id,
             status="error",
-            error=_BG_ATTENTION_COPY[fam][:500],
-            error_category=f"{BG_ATTENTION_CATEGORY_PREFIX}:{fam}",
-            error_code=code,
+            error=(
+                "No pudimos completar el cambio después de varios intentos. "
+                "Tu trabajo está guardado — podés reintentar."
+            )[:500],
+            error_code="outbox_attempts_exhausted",
         )
-        return
-    if not in_flight:
-        return
-    update_job(
-        job_id,
-        status="error",
-        error=(
-            "No pudimos completar el cambio después de varios intentos. "
-            "Tu trabajo está guardado — podés reintentar."
-        )[:500],
-        error_code="outbox_attempts_exhausted",
-    )
 
 
 def create_outbox_event(
@@ -479,7 +556,7 @@ def dispatch_outbox_event(
             db.commit()
             try:
                 _surface_exhausted_outbox_job(
-                    job_id, family=family, event_type=event_type,
+                    job_id, event_id=event_id, family=family, event_type=event_type,
                 )
             except Exception:
                 logger.exception(
@@ -521,7 +598,7 @@ def dispatch_outbox_event(
             if terminal_job_id:
                 try:
                     _surface_exhausted_outbox_job(
-                        terminal_job_id, event_type=terminal_type,
+                        terminal_job_id, event_id=event_id, event_type=terminal_type,
                     )
                 except Exception:
                     logger.exception(
@@ -557,7 +634,7 @@ def dispatch_pending_outbox_events(*, limit: int = 50) -> dict:
             JobOutboxEvent.status == "processing",
             JobOutboxEvent.processing_at < stale_cutoff,
         ).with_for_update().all()
-        exhausted_stale: list[tuple[str, str, str | None]] = []
+        exhausted_stale: list[tuple[str, str, str, str | None]] = []
         for event in stale:
             event.processing_at = None
             event.processing_token = None
@@ -570,18 +647,20 @@ def dispatch_pending_outbox_events(*, limit: int = 50) -> dict:
                     f"{event.last_error or 'stale_consumer_exhausted'}:"
                     f"attempts={event.attempts}"
                 )[:160]
-                exhausted_stale.append(
-                    (event.job_id, str(event.event_type or ""), event.last_error)
-                )
+                exhausted_stale.append((
+                    event.id, event.job_id, str(event.event_type or ""),
+                    event.last_error,
+                ))
             else:
                 event.status = "pending"
                 event.last_error = "stale_consumer_recovered"
         if stale:
             db.commit()
-        for job_id, event_type, last_error in exhausted_stale:
+        for stale_event_id, job_id, event_type, last_error in exhausted_stale:
             try:
                 _surface_exhausted_outbox_job(
                     job_id,
+                    event_id=stale_event_id,
                     family=_family_from_consumer_error(last_error),
                     event_type=event_type,
                 )
@@ -641,6 +720,18 @@ def _claim_outbox_consumer(
             return "failed"
         if event.status == "skipped":
             return "skipped"
+        # RQ retries call the consumer directly, not dispatch. A pending or
+        # dispatched row that already burned the cap must not enter the
+        # pipeline again.
+        if int(event.attempts or 0) >= _outbox_max_attempts():
+            event.status = "failed"
+            event.last_error = (
+                f"{event.last_error or 'attempts_exhausted'}:"
+                f"attempts={event.attempts}"
+            )[:160]
+            event.available_at = _now()
+            db.commit()
+            return "failed"
         processing_at = _aware(event.processing_at)
         if (
             event.status == "processing"
@@ -648,6 +739,16 @@ def _claim_outbox_consumer(
             and processing_at >= _now() - timedelta(seconds=effective_lease)
         ):
             return "busy"
+        # A newer /retry (or a newer edit) owns the job. Mark this event
+        # terminal so its RQ retry and the reconciler both stop.
+        if _event_is_superseded(db, event):
+            event.status = "skipped"
+            event.last_error = "superseded_by_newer_attempt"
+            event.processing_at = None
+            event.processing_token = None
+            event.available_at = _now()
+            db.commit()
+            return "superseded"
         event.status = "processing"
         event.processing_at = _now()
         event.processing_token = token
@@ -665,6 +766,7 @@ def _finish_outbox_consumer(
     *,
     success: bool,
     error_code: str | None = None,
+    force_status: str | None = None,
 ) -> str:
     """Finish a claim. Returns the resulting status, or "" if the token lost.
 
@@ -693,6 +795,10 @@ def _finish_outbox_consumer(
             event.status = "consumed"
             event.consumed_at = _now()
             event.last_error = None
+        elif force_status in {"skipped", "failed"}:
+            event.status = force_status
+            event.last_error = (error_code or force_status)[:160]
+            event.available_at = _now()
         else:
             code = (error_code or "consumer_failed")[:140]
             attempts = int(event.attempts or 0)
@@ -721,6 +827,29 @@ def _finish_outbox_consumer(
         db.close()
 
 
+def _stopped_claim(
+    claim: str, job_id: str, event_id: str, event_type: str,
+) -> dict | None:
+    """Return a terminal result when the consumer must not run.
+
+    ``None`` means the caller holds the claim and should execute.
+    ``failed`` and ``skipped`` are not re-entered. ``superseded`` is an
+    older publication whose replacement already owns the job.
+    """
+    if claim == "consumed":
+        return {"status": "already_consumed", "event_id": event_id}
+    if claim == "failed":
+        _surface_terminal_outbox_claim(job_id, event_id, event_type)
+        return {"status": "failed", "event_id": event_id}
+    if claim in {"skipped", "superseded"}:
+        return {"status": claim, "event_id": event_id}
+    if claim == "busy":
+        raise RuntimeError("outbox_consumer_busy")
+    if claim != "claimed":
+        raise RuntimeError("outbox_consumer_identity_mismatch")
+    return None
+
+
 def run_outbox_edit_pipeline(
     job_id: str,
     event_id: str,
@@ -735,23 +864,21 @@ def run_outbox_edit_pipeline(
     claim = _claim_outbox_consumer(
         event_id, dedupe_key, token, lease_seconds=lease,
     )
-    if claim == "consumed":
-        return {"status": "already_consumed", "event_id": event_id}
-    if claim == "failed":
-        _surface_terminal_outbox_claim(job_id, event_id, "edit.enqueue")
-        return {"status": "failed", "event_id": event_id}
-    if claim == "skipped":
-        return {"status": "skipped", "event_id": event_id}
-    if claim == "busy":
-        raise RuntimeError("outbox_consumer_busy")
-    if claim != "claimed":
-        raise RuntimeError("outbox_consumer_identity_mismatch")
+    stopped = _stopped_claim(claim, job_id, event_id, "edit.enqueue")
+    if stopped is not None:
+        return stopped
     try:
         from pipeline import run_edit_pipeline
         result = run_edit_pipeline(
             job_id, edit_type, dict(edit_params or {}), policy_fingerprint,
         )
     except BaseException as exc:
+        if type(exc).__name__ == "AttemptSuperseded":
+            _finish_outbox_consumer(
+                event_id, dedupe_key, token, success=False,
+                error_code="superseded", force_status="skipped",
+            )
+            return {"status": "superseded", "event_id": event_id}
         final = _finish_outbox_consumer(
             event_id, dedupe_key, token, success=False,
             error_code=_consumer_failure_code(exc),
@@ -765,6 +892,7 @@ def run_outbox_edit_pipeline(
             try:
                 _surface_exhausted_outbox_job(
                     job_id,
+                    event_id=event_id,
                     family=family if family in {"content", "provider"} else None,
                     event_type="edit.enqueue",
                 )
@@ -787,24 +915,20 @@ def _run_outbox_job(
 ):
     token = str(uuid.uuid4())
     claim = _claim_outbox_consumer(event_id, dedupe_key, token)
-    if claim == "consumed":
-        return {"status": "already_consumed", "event_id": event_id}
-    if claim == "failed":
-        _surface_terminal_outbox_claim(
-            job_id, event_id, f"{kind}.enqueue",
-        )
-        return {"status": "failed", "event_id": event_id}
-    if claim == "skipped":
-        return {"status": "skipped", "event_id": event_id}
-    if claim == "busy":
-        raise RuntimeError("outbox_consumer_busy")
-    if claim != "claimed":
-        raise RuntimeError("outbox_consumer_identity_mismatch")
+    stopped = _stopped_claim(claim, job_id, event_id, f"{kind}.enqueue")
+    if stopped is not None:
+        return stopped
     try:
         from jobs import bind_job_attempt
         with bind_job_attempt(kind, event_id):
             result = callback()
     except BaseException as exc:
+        if type(exc).__name__ == "AttemptSuperseded":
+            _finish_outbox_consumer(
+                event_id, dedupe_key, token, success=False,
+                error_code="superseded", force_status="skipped",
+            )
+            return {"status": "superseded", "event_id": event_id}
         final = _finish_outbox_consumer(
             event_id, dedupe_key, token, success=False,
             error_code=_consumer_failure_code(exc),
@@ -818,6 +942,7 @@ def _run_outbox_job(
             try:
                 _surface_exhausted_outbox_job(
                     job_id,
+                    event_id=event_id,
                     family=family if family in {"content", "provider"} else None,
                     event_type=f"{kind}.enqueue",
                 )
@@ -849,6 +974,7 @@ def _surface_terminal_outbox_claim(job_id: str, event_id: str, event_type: str) 
     try:
         _surface_exhausted_outbox_job(
             job_id,
+            event_id=event_id,
             family=_family_from_consumer_error(last_error),
             event_type=stored_type,
         )
