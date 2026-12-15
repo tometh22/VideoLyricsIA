@@ -784,6 +784,13 @@ def _apply_publish_guard(db, ddb, candidates, body) -> tuple[list[dict], dict[st
             "code": "override_reason_required",
             "message": "Para publicar igual una canción con pedidos abiertos, escribí el motivo.",
         })
+    if body.publish_anyway:
+        from change_request_workflow import SHORT_OVERRIDE_MESSAGE, publish_reason_is_enough
+        if not publish_reason_is_enough(reason):
+            raise HTTPException(status_code=422, detail={
+                "code": "override_reason_required",
+                "message": SHORT_OVERRIDE_MESSAGE,
+            })
     scope = set(body.override_job_ids) if body.override_job_ids is not None else None
     blocked, overrides = [], {}
     for job in jobs:
@@ -896,6 +903,14 @@ def create_delivery_batch(campaign_id: str, body: DeliveryCreate, current_user: 
             "code": "override_reason_required",
             "message": "Para publicar igual con pendientes de letra oficial, escribí el motivo.",
         }, status_code=422))
+    if body.lyrics_override:
+        from change_request_workflow import SHORT_OVERRIDE_MESSAGE, publish_reason_is_enough
+        if not publish_reason_is_enough(body.lyrics_override_reason):
+            raise_http(OfficialLyricsBlocked({
+                "code": "override_reason_required",
+                "message": SHORT_OVERRIDE_MESSAGE,
+                "scope": "official_lyrics",
+            }, status_code=422))
     if body.background_override and not (body.background_override_reason or "").strip():
         raise_http(OfficialLyricsBlocked({
             "code": "override_reason_required",

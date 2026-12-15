@@ -469,6 +469,27 @@ describe("ChangeRequestsPanel", () => {
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
+  it("warns before publish when the official lyric blocks approval", () => {
+    renderPanel({
+      publication: { ...BASE_PUBLICATION, needs_publish: true, render_matches_editor: true },
+      delivery_qc_gate: {
+        blocked: false,
+        can_approve: false,
+        official_lyrics: {
+          blocked: true,
+          message: "No se puede publicar: la letra oficial tiene pendientes. Falta la frase «y que sigas siempre así».",
+        },
+      },
+      workflow: {
+        key: "publish", activeStep: 3, label: "Revisar video y publicar actualización",
+        detail: "", tone: "attention", allowed_actions: ["edit", "publish", "resolve"],
+      },
+    });
+    const alert = screen.getByRole("alert", { name: "Letra oficial pendiente" });
+    expect(alert).toHaveTextContent(/y que sigas siempre así/);
+    expect(screen.getByRole("button", { name: "Publicar en el portal y dar por resuelto" })).toBeInTheDocument();
+  });
+
   it("links a blocked publication to the pending QC review", async () => {
     renderPanel(
       { publication: { ...BASE_PUBLICATION, needs_publish: true } },

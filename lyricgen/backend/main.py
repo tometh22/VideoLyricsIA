@@ -21839,6 +21839,14 @@ def admin_create_delivery_from_job(
                     "code": "override_reason_required",
                     "message": "Para publicar igual con pedidos abiertos, escribí el motivo.",
                 })
+            from change_request_workflow import (
+                SHORT_OVERRIDE_MESSAGE, publish_reason_is_enough,
+            )
+            if not publish_reason_is_enough(_reason):
+                raise HTTPException(status_code=422, detail={
+                    "code": "override_reason_required",
+                    "message": SHORT_OVERRIDE_MESSAGE,
+                })
             _guard_override = (_guard, _reason)
 
     from quality_gate_lyrics import OfficialLyricsBlocked, enforce_publication, raise_http

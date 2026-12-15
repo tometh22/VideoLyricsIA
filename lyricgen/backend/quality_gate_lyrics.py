@@ -8,7 +8,14 @@ master, a missing chorus, or any other REVIEW row tied to the official lyrics.
 A person can fix the lyric (the next check recomputes from the current
 segments) or override that exact finding with a mandatory reason. The
 override stores who, when and why on the job and in the product-event ledger.
-It does not cover a new finding.
+It does not cover a new finding. A reason of a few letters or only
+punctuation is rejected: it does not explain the override.
+
+A human line review of this exact editor revision wins over A-REF and A-REP:
+those findings stay visible as warnings and do not block. If the lyric
+changed after that review, only findings that were not already present in
+the reviewed text may block. A Gemini or otherwise unattested reference
+never hard-blocks on its own.
 
 ``NOT_EVALUATED`` and ``ERROR`` are visible warnings. They are not rewritten
 as PASS and they do not block. Blocking on "we could not look" would stop
@@ -36,6 +43,10 @@ _BLOCKING_REASONS = {
     "missing_repetition",
 }
 _LYRICS_CATEGORIES = {"reference_phrase", "reference_version", "repetition"}
+_UNTRUSTED_REASONS = {
+    "reference_contains_unmatched_passage",
+    "global_structure_not_attested",
+}
 
 
 class OfficialLyricsBlocked(Exception):
@@ -111,6 +122,8 @@ def enforce_publication(db, job, user: dict | None, *, override: bool = False,
         reason = str(override_reason or "").strip()
         if not reason:
             raise OfficialLyricsBlocked(_reason_required("official_lyrics"), status_code=422)
+        if not _publish_reason_is_enough(reason):
+            raise OfficialLyricsBlocked(_reason_too_short("official_lyrics"), status_code=422)
         recorded.append(_record_override(
             db, job, user, reason=reason, path=path, scope="official_lyrics",
             item_keys=view["official_lyrics"]["blocking_keys"],
@@ -248,9 +261,11 @@ def worker_block(job, intent: dict | None) -> dict | None:
 def attach_publication_preview(job, gate: dict) -> dict:
     """Add the lyrics/background view to a delivery-QC gate without scanning.
 
-    Does not change ``blocked`` / ``can_approve``. Those fields belong to the
-    pre-existing QC gate. Publishers call ``enforce_publication`` on their own
-    so a QC admin override cannot skip the official lyric.
+    Does not change ``blocked``: that field belongs to the pre-existing QC
+    gate, and publishers still call ``enforce_publication`` so a QC admin
+    override cannot skip the official lyric. ``can_approve`` does follow the
+    official-lyrics block, so the change-request panel can warn before the
+    click instead of discovering the refusal in the 409.
     """
     merged = dict(gate or {})
     try:
@@ -276,6 +291,8 @@ def attach_publication_preview(job, gate: dict) -> dict:
         return merged
     merged["official_lyrics"] = view["official_lyrics"]
     merged["background_sensitivity"] = view["background"]
+    if view["official_lyrics"].get("blocked"):
+        merged["can_approve"] = False
     return merged
 
 
@@ -290,6 +307,7 @@ def _lyrics_section(job) -> dict:
             "blocking_keys": [], "message": "",
         }
     items = _official_items(job)
+    review = _review_context(job) if _reference_can_hard_block(job) else None
     visible, warnings, blocking_keys = [], [], []
     for item in items:
         code = _detector_of(item)
@@ -302,7 +320,10 @@ def _lyrics_section(job) -> dict:
         if state in _ADVISORY:
             warnings.append(_public_item(item))
             continue
-        if not _would_block(item):
+        if not _raw_would_block(item):
+            continue
+        if not _would_block(item, job, review):
+            warnings.append(_public_item(item))
             continue
         if _covered(job, _item_key(item), "official_lyrics"):
             continue
@@ -438,7 +459,7 @@ def _detector_of(item: dict) -> str | None:
     return None
 
 
-def _would_block(item: dict) -> bool:
+def _raw_would_block(item: dict) -> bool:
     state = str(item.get("state") or "").upper()
     if state in _ADVISORY or state == "PASS":
         return False
@@ -446,6 +467,156 @@ def _would_block(item: dict) -> bool:
     if reason in _BLOCKING_REASONS:
         return True
     return state == "REVIEW" and str(item.get("category") or "") in _LYRICS_CATEGORIES
+
+
+def _would_block(item: dict, job=None, review: dict | None = None) -> bool:
+    """Whether this finding hard-blocks publication.
+
+    A finding that would otherwise block is only a warning when the reference
+    is not independently attested (or still carries an unmatched passage), or
+    when a human already approved this lyric. Gemini audio guesses never
+    hard-block on their own.
+    """
+    if not _raw_would_block(item):
+        return False
+    if job is not None and not _reference_can_hard_block(job):
+        return False
+    if review and _review_clears(item, review):
+        return False
+    return True
+
+
+def _hypothesis(job) -> dict:
+    quality = getattr(job, "transcription_quality", None)
+    quality = quality if isinstance(quality, dict) else {}
+    hypothesis = quality.get("reference_hypothesis")
+    return hypothesis if isinstance(hypothesis, dict) else {}
+
+
+def _attestations(job) -> list[dict]:
+    quality = getattr(job, "transcription_quality", None)
+    quality = quality if isinstance(quality, dict) else {}
+    found = []
+    hypothesis = quality.get("reference_hypothesis")
+    if isinstance(hypothesis, dict) and isinstance(hypothesis.get("attestation"), dict):
+        found.append(hypothesis["attestation"])
+    if isinstance(quality.get("reference_attestation"), dict):
+        found.append(quality["reference_attestation"])
+    return found
+
+
+def _reference_source_blob(hypothesis: dict) -> str:
+    source = hypothesis.get("source")
+    if isinstance(source, dict):
+        return " ".join(
+            str(source.get(key) or "") for key in ("kind", "provider")
+        ).lower()
+    return str(source or "").lower()
+
+
+def _reference_can_hard_block(job) -> bool:
+    """Official-enough references may block. Audio guesses may not.
+
+    No attestation at all keeps the previous behaviour (a pasted reference
+    with no machine report still blocks). A present ``text_status`` other
+    than ``independently_attested``, or an attestation that still says the
+    reference contains an unmatched passage, downgrades every finding.
+    """
+    hypothesis = _hypothesis(job)
+    blob = _reference_source_blob(hypothesis)
+    if "gemini" in blob or "audio_derived" in blob or "audio-derived" in blob:
+        return False
+    for attestation in _attestations(job):
+        status = str(attestation.get("text_status") or "")
+        reasons = attestation.get("reasons") or []
+        if isinstance(reasons, str):
+            reasons = [reasons]
+        if not isinstance(reasons, list):
+            reasons = []
+        if status and status != "independently_attested":
+            return False
+        if _UNTRUSTED_REASONS.intersection(str(reason) for reason in reasons):
+            return False
+    return True
+
+
+def _review_context(job) -> dict:
+    """How a human line review limits A-REF / A-REP.
+
+    ``all`` — this editor revision was reviewed: nothing blocks.
+    ``diff`` — the lyric moved; only findings absent from the reviewed text block.
+    ``warn`` — reviewed, but the old text cannot be diffed: nothing blocks.
+    ``none`` — no usable human review.
+    """
+    hypothesis = _hypothesis(job)
+    if hypothesis.get("review_status") != "human_line_review_approved":
+        return {"mode": "none", "known": set()}
+    try:
+        reviewed = int(hypothesis.get("reviewed_editor_revision"))
+        current = int(getattr(job, "segments_revision", None))
+    except (TypeError, ValueError):
+        return {"mode": "warn", "known": set()}
+    if reviewed == current:
+        return {"mode": "all", "known": set()}
+    segments = _reviewed_segments(job, reviewed)
+    if not segments:
+        return {"mode": "warn", "known": set()}
+    try:
+        prior = _recompute(job, segments)
+    except Exception as exc:
+        logger.warning(
+            "[QUALITY-GATE] reviewed lyric diff failed error_type=%s",
+            type(exc).__name__,
+        )
+        return {"mode": "warn", "known": set()}
+    known = {_finding_key(item) for item in prior if _raw_would_block(item)}
+    return {"mode": "diff", "known": known}
+
+
+def _reviewed_segments(job, revision: int) -> list | None:
+    hypothesis = _hypothesis(job)
+    snapshot = hypothesis.get("reviewed_segments")
+    if isinstance(snapshot, list) and snapshot:
+        return snapshot
+    try:
+        versions = getattr(job, "editor_versions", None)
+        rows = list(versions) if versions is not None else []
+    except Exception as exc:
+        logger.warning(
+            "[QUALITY-GATE] reviewed revision lookup failed error_type=%s",
+            type(exc).__name__,
+        )
+        return None
+    for row in rows:
+        try:
+            row_revision = int(getattr(row, "revision", -1))
+        except (TypeError, ValueError):
+            continue
+        if row_revision != revision:
+            continue
+        segments = getattr(row, "segments", None)
+        if isinstance(segments, list) and segments:
+            return segments
+    return None
+
+
+def _finding_key(item: dict) -> tuple:
+    evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
+    return (str(item.get("reason_code") or ""), str(evidence.get("phrase") or ""))
+
+
+def _review_clears(item: dict, review: dict) -> bool:
+    mode = review.get("mode")
+    if mode in {"all", "warn"}:
+        return True
+    if mode == "diff":
+        return _finding_key(item) in set(review.get("known") or ())
+    return False
+
+
+def _publish_reason_is_enough(reason: str) -> bool:
+    from change_request_workflow import publish_reason_is_enough
+    return publish_reason_is_enough(reason)
 
 
 def _item_key(item: dict) -> str:
@@ -669,6 +840,15 @@ def _reason_required(scope: str) -> dict:
     else:
         message = "Para publicar igual con pendientes de letra oficial, escribí el motivo."
     return {"code": "override_reason_required", "message": message, "scope": scope}
+
+
+def _reason_too_short(scope: str) -> dict:
+    from change_request_workflow import SHORT_OVERRIDE_MESSAGE
+    return {
+        "code": "override_reason_required",
+        "message": SHORT_OVERRIDE_MESSAGE,
+        "scope": scope,
+    }
 
 
 def _entry(job, view, detail: dict) -> dict:

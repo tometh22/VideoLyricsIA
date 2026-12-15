@@ -3,6 +3,13 @@ import re
 from datetime import datetime, timezone
 
 _REASON_LETTERS = re.compile(r"[0-9A-Za-zÁÉÍÓÚÜÑáéíóúüñ]")
+# Letras de cualquier idioma, sin dígitos ni puntuación. Un motivo de
+# "publicar igual" tiene que decir algo: "." y "ok" no alcanzan.
+_PUBLISH_LETTERS = re.compile(r"[^\W\d_]", re.UNICODE)
+SHORT_OVERRIDE_MESSAGE = (
+    "El motivo es muy corto. Escribí al menos unas palabras para publicar igual: "
+    "un punto o un «ok» no alcanza."
+)
 
 
 def substantive_reason(text: str | None, *, minimum: int = 12) -> bool:
@@ -14,6 +21,15 @@ def substantive_reason(text: str | None, *, minimum: int = 12) -> bool:
     pide un mínimo más bajo.
     """
     return len(_REASON_LETTERS.findall(text or "")) >= minimum
+
+
+def publish_reason_is_enough(text: str | None, *, minimum: int = 5) -> bool:
+    """Un override de publicación necesita al menos ``minimum`` letras.
+
+    Cuenta letras (con tildes y ñ), no dígitos ni puntuación. ``listo`` pasa;
+    ``ok``, ``.`` y ``1234`` no.
+    """
+    return len(_PUBLISH_LETTERS.findall(text or "")) >= minimum
 
 
 def timestamp(value):
