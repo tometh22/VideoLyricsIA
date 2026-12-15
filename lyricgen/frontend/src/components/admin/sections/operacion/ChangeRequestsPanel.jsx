@@ -585,6 +585,9 @@ function ChangeRequestCard({
   const status = publicationStatus(item.publication);
   const workflow = requestWorkflow(item, proposal, proposalEnabled);
   const qcGate = item.delivery_qc_gate;
+  const lyricsBlock = !isResolved && qcGate?.official_lyrics?.blocked === true
+    ? qcGate.official_lyrics
+    : null;
   const qcNeedsReview = !isResolved && qcGate?.blocked === true && (
     Array.isArray(workflow.allowed_actions)
       ? workflow.allowed_actions.some((action) => ["publish", "prepare_master"].includes(action))
@@ -981,6 +984,15 @@ function ChangeRequestCard({
             </div>
           )}
         </div>}
+        {lyricsBlock && !actionNotice && (
+          <div role="alert" aria-label="Letra oficial pendiente"
+            className="w-full rounded-lg bg-rose-500/10 p-3 text-caption text-rose-100 ring-1 ring-rose-300/20">
+            <p className="font-semibold">La letra oficial tiene pendientes</p>
+            <p className="mt-0.5 text-label text-rose-50/80">
+              {lyricsBlock.message || "Corregí la letra o publicá igual con un motivo."}
+            </p>
+          </div>
+        )}
         {qcNeedsReview && !actionNotice && (
           <div role="status" aria-label="Revisión del video pendiente"
             className="w-full rounded-lg bg-amber-400/[0.08] p-3 text-caption text-amber-100 ring-1 ring-amber-300/20">

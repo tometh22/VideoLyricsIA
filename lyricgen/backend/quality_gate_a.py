@@ -9,6 +9,7 @@ import math
 import os
 import time
 import unicodedata
+from difflib import SequenceMatcher
 from typing import Any, Iterable, Mapping
 
 from quality_gate_schema import (
@@ -24,6 +25,31 @@ _COMPOUND_VOCALS = {
     "uhoh", "wooh", "nana", "ohoh", "lala", "eheh", "ahah", "ohoh", "uhuh",
 }
 _SAVE_REASONS = {"migration", "restore", "autosave", "approve"}
+# Hyphen-like separators. "jet-set" has to match "jet set"; deleting the
+# hyphen used to glue the halves into one token that never matched.
+_HYPHENS = set("-‐‑‒–—−")
+# A reference phrase is present when some editor window of about the same
+# length matches at least this ratio. 0.70 keeps the Fluye near-misses
+# (0.73–0.94) and still flags "y que sigas siempre así" vs "el que sigue
+# siempre así" (0.67).
+_PHRASE_SIMILARITY = 0.70
+# Distinctive function words. Shared ones (de, que, a, o, se) stay out: one
+# of those must not decide the language. A line is "clearly" one language
+# only with two or more markers and a strict majority.
+_ES_MARKERS = {
+    "el", "la", "los", "las", "del", "al", "en", "con", "lo", "como",
+    "tu", "su", "pero", "hay", "tambien", "y",
+}
+_PT_MARKERS = {
+    "nao", "voce", "voces", "ao", "aos", "na", "no", "nas", "do", "da",
+    "dos", "das", "sao", "tem", "eu", "em", "assim", "pra", "pela",
+    "pelo", "pelas", "pelos", "estou", "muito", "agora", "ja", "uma",
+}
+_EN_MARKERS = {
+    "the", "and", "of", "to", "you", "we", "my", "your", "this", "but",
+    "if", "with", "that", "for", "is", "it", "in", "i",
+}
+_LANGUAGE_MARKERS = {"es": _ES_MARKERS, "pt": _PT_MARKERS, "en": _EN_MARKERS}
 
 
 def pipeline_release() -> str:
@@ -377,7 +403,9 @@ def _word_timing_items(identity, segments) -> list[dict]:
                 },
             ))
             continue
-        word_tokens = [token for token in (_token(_word_text(word)) for word in raw_words) if token]
+        word_tokens = []
+        for word in raw_words:
+            word_tokens.extend(_tokens(_word_text(word)))
         if not _word_times_are_usable(raw_words):
             findings.append(build_record(
                 identity, detector_version="A-WT@1", category="word_timing",
@@ -536,13 +564,22 @@ def _reference_items(identity, segments, reference_text: str, asr_words) -> list
         return items
     reference_counts = _line_counts(reference_text)
     output_tokens = _output_tokens(segments)
+    reference_lines = _nonempty_lines(reference_text)
+    editor_lines = _segment_lines(segments)
     missing = []
     for line, reference_count in reference_counts.items():
         if reference_count != 1:
             continue
-        if _contiguous_count(output_tokens, line.split()) > 0:
+        needle = line.split()
+        if len(needle) < 4:
             continue
-        if len(line.split()) < 4:
+        # Near-misses ("todo al final" / "todo final", "jet-set" / "jet set")
+        # are the same line. Only a weak match is a missing phrase.
+        if _best_token_similarity(output_tokens, needle) >= _PHRASE_SIMILARITY:
+            continue
+        # A Portuguese line the client asked for is not a missing Spanish
+        # reference. Skip only when both sides are clearly different languages.
+        if _cross_language_line(line, reference_lines, editor_lines):
             continue
         missing.append(line)
     if missing:
@@ -737,9 +774,7 @@ def _accept_vocal_run(tokens: list[str]) -> list[tuple[str, ...]]:
 def _word_stream_tokens(words) -> list[str]:
     tokens = []
     for word in words or []:
-        token = _token(_word_text(word))
-        if token:
-            tokens.append(token)
+        tokens.extend(_tokens(_word_text(word)))
     return tokens
 
 
@@ -753,11 +788,104 @@ def _word_text(word: Any) -> str:
 
 def _tokens(text: str) -> list[str]:
     normalized = unicodedata.normalize("NFD", str(text or "").lower())
-    normalized = "".join(
-        char for char in normalized
-        if unicodedata.category(char) != "Mn" and (char.isalnum() or char.isspace())
+    cleaned = []
+    for char in normalized:
+        if unicodedata.category(char) == "Mn":
+            continue
+        if char in _HYPHENS:
+            cleaned.append("-")
+        elif char.isalnum() or char.isspace():
+            cleaned.append(char)
+    tokens = []
+    for word in "".join(cleaned).split():
+        parts = [part for part in word.split("-") if part]
+        if not parts:
+            continue
+        joined = "".join(parts)
+        # "uh-oh" stays the vocal token the detector already knows. "jet-set"
+        # splits, so it can match the editor's "jet set".
+        if len(parts) > 1 and joined in _VOCAL_TOKENS:
+            tokens.append(joined)
+        else:
+            tokens.extend(parts)
+    return tokens
+
+
+def _nonempty_lines(text: str) -> list[str]:
+    lines = []
+    for line in str(text or "").splitlines():
+        normalized = " ".join(_tokens(line))
+        if normalized:
+            lines.append(normalized)
+    return lines
+
+
+def _segment_lines(segments) -> list[str]:
+    lines = []
+    for segment in segments or []:
+        if not isinstance(segment, dict):
+            continue
+        normalized = " ".join(_tokens(str(segment.get("text") or "")))
+        if normalized:
+            lines.append(normalized)
+    return lines
+
+
+def _best_token_similarity(haystack: list[str], needle: list[str]) -> float:
+    """Best SequenceMatcher ratio of ``needle`` against a nearby window.
+
+    The window width is the phrase length ±2, so a dropped or added word
+    ("todo al final" vs "todo final") still lands on the same line.
+    """
+    if not needle or not haystack:
+        return 0.0
+    if _contiguous_count(haystack, needle) > 0:
+        return 1.0
+    best = 0.0
+    width_min = max(1, len(needle) - 2)
+    width_max = len(needle) + 2
+    limit = len(haystack)
+    for width in range(width_min, width_max + 1):
+        if width > limit:
+            continue
+        for start in range(limit - width + 1):
+            ratio = SequenceMatcher(
+                None, needle, haystack[start:start + width], autojunk=False,
+            ).ratio()
+            if ratio > best:
+                best = ratio
+                if best >= 1.0:
+                    return best
+    return best
+
+
+def _line_language(tokens: list[str]) -> str | None:
+    unique = set(tokens)
+    scores = {
+        lang: len(unique & markers) for lang, markers in _LANGUAGE_MARKERS.items()
+    }
+    best = max(scores, key=scores.get)
+    best_score = scores[best]
+    others = sum(score for lang, score in scores.items() if lang != best)
+    if best_score >= 2 and best_score > others:
+        return best
+    return None
+
+
+def _cross_language_line(line: str, reference_lines: list[str], editor_lines: list[str]) -> bool:
+    """True when the editor line in the same slot is clearly another language."""
+    try:
+        index = reference_lines.index(line)
+    except ValueError:
+        return False
+    if index < 0 or index >= len(editor_lines):
+        return False
+    reference_language = _line_language(line.split())
+    editor_language = _line_language(editor_lines[index].split())
+    return bool(
+        reference_language and editor_language
+        and reference_language != editor_language
     )
-    return [token for token in normalized.split() if token]
 
 
 def _token(text: str) -> str:

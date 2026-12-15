@@ -3,6 +3,7 @@ antes de un pedido abierto, y no cerrar "por publicación" un pedido de texto
 cuyo texto no está en la letra publicada."""
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -110,6 +111,35 @@ def test_visual_only_requests():
     assert not guard.visual_only("corregir sincronización desde 2:49")
 
 
+def test_a_font_change_is_visual_and_follows_the_render_not_the_editor():
+    """Una fuente nueva no es un pedido de letra. Se compara con el render."""
+    comment = "Cambiar la tipografía y la fuente, por favor"
+    assert guard.visual_only(comment)
+    assert guard.visual_only("Poner la tipografia un poco mas grande")
+    assert guard.visual_only("agrandar el tamaño de la letra")
+    assert not guard.visual_only("0:31 corregir la letra: por el camino de noche")
+    editor_at = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    rendered_at = datetime(2026, 10, 5, tzinfo=timezone.utc)
+    submitted = datetime(2026, 10, 3, tzinfo=timezone.utc)
+    anchor = guard.comparison_anchor(comment, version_at=editor_at, rendered_at=rendered_at)
+    assert anchor == rendered_at
+    assert not (anchor < submitted)
+    # La aprobación de letra es anterior al pedido: si se usara esa fecha,
+    # el arreglo de la fuente quedaría bloqueado para siempre.
+    assert editor_at < submitted
+    lyric = "0:19 Barricada policial, hay que enfrentar"
+    assert guard.comparison_anchor(lyric, version_at=editor_at, rendered_at=rendered_at) == editor_at
+
+
+def test_latest_render_at_prefers_the_current_cut_over_an_old_archive():
+    job = SimpleNamespace(
+        completed_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        previous_versions=[{"archived_at": "2026-09-02T00:00:00+00:00"}],
+        render_params={"_rendered_at": "2026-10-05T12:00:00+00:00"},
+    )
+    assert guard.latest_render_at(job) == datetime(2026, 10, 5, 12, tzinfo=timezone.utc)
+
+
 # --------------------------------------------------------------------------
 # Envío por campaña
 # --------------------------------------------------------------------------
@@ -211,6 +241,24 @@ def test_all_blocked_is_a_409_with_the_requests_and_creates_nothing(client, admi
     assert [r["id"] for r in detail["blocked"][0]["requests"]] == [request_id]
     with SessionLocal() as db:
         assert db.query(DeliveryBatchItem).filter_by(job_id=job_id).count() == 0
+
+
+def test_publish_anyway_rejects_a_trivial_reason(client, admin_token, storage_ready, guard_on, portal_rows):
+    campaign, job_id, _request_id = stale_song(client, admin_token, portal_rows, "guard-short")
+    for key, reason in (("guard-short-ok-0001", "ok"), ("guard-short-dot-0001", "."), ("guard-short-num-0001", "1234")):
+        response = post_send(
+            client, admin_token, campaign, [job_id], key,
+            publish_anyway=True, override_reason=reason,
+        )
+        assert response.status_code == 422, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "override_reason_required"
+        assert "muy corto" in detail["message"]
+    accepted = post_send(
+        client, admin_token, campaign, [job_id], "guard-short-ok-enough",
+        publish_anyway=True, override_reason="listo",
+    )
+    assert accepted.status_code == 202, accepted.text
 
 
 def test_publish_anyway_needs_a_reason_and_is_audited(client, admin_token, storage_ready, guard_on, portal_rows):

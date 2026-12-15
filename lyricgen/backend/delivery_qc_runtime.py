@@ -608,7 +608,8 @@ def delivery_readiness_gate(job: Any, report: Mapping[str, Any] | None, *, for_u
 
     The preview does not change ``blocked``. Publishers call
     ``quality_gate_lyrics.enforce_publication`` so a QC override cannot skip
-    an unresolved official lyric.
+    an unresolved official lyric. ``can_approve`` does go false when that
+    lyric block is on, so the change-request list can warn before the click.
     """
     from quality_gate_lyrics import attach_publication_preview
     return attach_publication_preview(
