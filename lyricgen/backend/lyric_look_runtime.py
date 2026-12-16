@@ -7,7 +7,12 @@ calls `resolve_for_render`, which is pure given `opts` (+ the background
 brightness, which only tunes the grade).
 
 opts keys: genre, genre_detected, variant, seed_key, font_main, font_key, ink,
-alt, accent, legacy.
+alt, accent, legacy, bg_grade.
+
+``bg_grade`` is False only when the job's ``lyric_look_bg_grade`` is False.
+That skips the look's ffmpeg grade (Duotono's two-ink tint, and any other
+look's color grade) and leaves the typography, layout and title card alone.
+Missing or True keeps the grade exactly as before.
 
 A job rendered before variants existed carries ``lyric_look_legacy`` (set by
 the edit pipeline on its first edit): it keeps rendering the look exactly as
@@ -16,6 +21,7 @@ the operator explicitly picks a genre/variant/font/colour for it.
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
 import subprocess
 
@@ -37,6 +43,35 @@ def normalize_variant(value) -> int | None:
     except (TypeError, ValueError):
         return None
     return v if 0 <= v <= 9999 else None
+
+
+# render_params key. False skips the look's background grade; anything else
+# (missing, True) keeps today's tint. Not a clean_fields() value: False must
+# survive, and an empty string is not a second spelling of "off".
+BG_GRADE_KEY = "lyric_look_bg_grade"
+
+
+def bg_grade_on(value) -> bool:
+    """The look's background color grade stays on unless the job opts out.
+
+    Only a stored False turns it off. None, True and a missing key render the
+    grade the look was designed with, so jobs that predate the option are
+    unchanged.
+    """
+    return value is not False
+
+
+def with_persisted_bg_grade(params: dict, persisted: dict | None) -> dict:
+    """Copy a stored grade opt-out onto the params ``prepare_opts`` will see.
+
+    A retry rebuilds those params from pipeline kwargs and would otherwise
+    drop a flag that lives only on the job row. An absent key is not copied,
+    so the default stays "apply the grade".
+    """
+    out = dict(params)
+    if isinstance(persisted, dict) and BG_GRADE_KEY in persisted:
+        out[BG_GRADE_KEY] = persisted[BG_GRADE_KEY]
+    return out
 
 
 def clean_fields(**kw) -> dict:
@@ -144,7 +179,8 @@ def prepare_opts(*, job_id: str, lyric_look: str, artist: str = "", song_title: 
         seed_key = R.seed_key_for(artist, song_title) if (artist or song_title) else job_id
         rec = R.recipe_for(lyric_look, "", seed_key, 0)
         return ({"genre": "", "variant": 0, "seed_key": seed_key, "legacy": True,
-                 "font_main": "", "font_key": "", "ink": "", "alt": "", "accent": ""},
+                 "font_main": "", "font_key": "", "ink": "", "alt": "", "accent": "",
+                 "bg_grade": bg_grade_on(rp.get(BG_GRADE_KEY, True))},
                 {"lyric_look_legacy": True, "lyric_variant": 0,
                  "lyric_variant_sig": _sig_json(rec.signature)})
     genre = R.normalize_genre(rp.get("lyric_genre"))
@@ -180,6 +216,7 @@ def prepare_opts(*, job_id: str, lyric_look: str, artist: str = "", song_title: 
         "font_main": rp.get("lyric_font_main") or "", "font_key": rp.get("lyric_font_key") or "",
         "ink": rp.get("lyric_color") or "", "alt": rp.get("lyric_alt_color") or "",
         "accent": rp.get("lyric_accent_color") or "",
+        "bg_grade": bg_grade_on(rp.get(BG_GRADE_KEY, True)),
     }
     return opts, update
 
@@ -220,6 +257,11 @@ def resolve_for_render(lyric_look: str, opts: dict | None, *, bg_path: str | Non
                    "ink": opts.get("ink", ""), "alt": opts.get("alt", ""),
                    "accent": opts.get("accent", "")},
         bg_luma=bg_luma(bg_path))
+    # The grade is the only layer this option removes. Fonts, motion, layout
+    # and the title card stay on the same Look; an empty grade makes the
+    # compositor leave the background (and its black letterbox bars) untinted.
+    if look is not None and opts.get("bg_grade") is False:
+        look = dataclasses.replace(look, grade="")
     return look
 
 
