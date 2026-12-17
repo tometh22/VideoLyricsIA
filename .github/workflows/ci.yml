@@ -350,6 +350,11 @@ jobs:
       - name: Portal download tests
         run: node --test ../../umg-portal/tests/download.test.cjs
 
+      # PoC del worker de descarga reanudable. node:test puro, sin dependencias
+      # ni job nuevo: Node ya está en este job y ci-gate ya exige frontend.
+      - name: DL worker resumable download tests
+        run: node --test ../../deploy/cloudflare/dl-worker/test/worker.test.mjs
+
       - name: Build
         run: npm run build
 

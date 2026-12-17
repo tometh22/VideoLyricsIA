@@ -1,0 +1,26 @@
+# PoC — no desplegado. Ver README.md antes de cualquier deploy (requiere OK).
+name = "genly-dl"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "genly-deliverables"
+
+[vars]
+PORTAL_ORIGINS = "https://umg.genly.pro,https://umgchile.genly.pro"
+AUTH_TTL_SECONDS = "900"
+EXPIRED_STATUS = "503"
+# Secretos (wrangler secret put): LOCATOR_SECRET, AUTH_SECRET.
+
+# Prueba local: npx wrangler dev --env dev (R2 local, rutas /dev/*).
+[env.dev]
+[[env.dev.r2_buckets]]
+binding = "BUCKET"
+bucket_name = "genly-dl-poc-local"
+[env.dev.vars]
+PORTAL_ORIGINS = "http://umg.genly.test:8788"
+AUTH_TTL_SECONDS = "60"
+EXPIRED_STATUS = "503"
+COOKIE_SECURE = "0"
+DEV_TOOLS = "1"
