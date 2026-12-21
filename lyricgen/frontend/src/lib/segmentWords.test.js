@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { updateSegmentTiming } from './segmentWords';
+import { applyWordClock, updateSegmentTiming } from './segmentWords';
 const row = { start: 1, end: 3, text: 'hola mundo', words: [
   { word: 'hola', start: 1, end: 2, confidence: .9 }, { word: 'mundo', start: 2, end: 3 },
 ] };
@@ -19,5 +19,16 @@ describe('word clocks follow operator timing edits', () => {
   });
   it.each([null, [{word:'hola',start:null,end:2}], [{word:'hola',start:NaN,end:2}], [{word:'hola',start:2,end:1}]])('rejects malformed metadata %j', words => {
     expect(updateSegmentTiming({...row,words},1,3)).not.toHaveProperty('words');
+  });
+  it('drops clocks that no longer spell the edited text', () => {
+    expect(applyWordClock({ ...row, text: 'chau mundo' })).toMatchObject({ text: 'chau mundo', words_stale: true });
+    expect(applyWordClock({ ...row, text: 'chau mundo' })).not.toHaveProperty('words');
+  });
+  it('drops clocks whose first onset is more than 0.5s after the line start', () => {
+    const late = { ...row, start: 1, words: [
+      { word: 'hola', start: 1.7, end: 2.1 }, { word: 'mundo', start: 2.2, end: 2.8 },
+    ] };
+    expect(updateSegmentTiming(late, 1, 3)).not.toHaveProperty('words');
+    expect(updateSegmentTiming(late, 1, 3).words_stale).toBe(true);
   });
 });

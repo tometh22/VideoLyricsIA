@@ -422,6 +422,11 @@ async def _maybe_apply_catalog_reference(
         return original
     # Keep the independent acoustic reference separate from catalogue text.
     aligned["reference_lyrics"] = original.get("reference_lyrics", "")
+    from asr_overwrite_guard import protect_catalog_segments
+    protected, blocked = protect_catalog_segments(
+        aligned.get("segments") or [], original.get("segments") or [],
+    )
+    aligned["segments"] = protected
     aligned["catalog_reference"] = _catalog_reference_summary(
         reference,
         status="audio_validated",
@@ -433,6 +438,8 @@ async def _maybe_apply_catalog_reference(
     )
     if public_gate is not None:
         aligned["catalog_reference"]["public_lyrics_gate"] = public_gate
+    if blocked:
+        aligned["catalog_reference"]["asr_overwrite_blocked"] = blocked
     return aligned
 
 

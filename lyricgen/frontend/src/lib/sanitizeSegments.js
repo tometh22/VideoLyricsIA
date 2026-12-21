@@ -14,6 +14,8 @@
 // so a stray bad value degrades to "saved, clamped" (visible + fixable) instead
 // of "everything is stuck". Kept dependency-free and pure for unit testing.
 
+import { applyWordClock } from "./segmentWords";
+
 const MAX_END_S = 24 * 3600; // 86400 — matches main.py _MAX_END_S
 const MAX_TEXT_CHARS = 2000; // matches main.py _MAX_TEXT_CHARS
 
@@ -43,7 +45,7 @@ export function sanitizeSegmentsForSave(segments) {
     if (end > MAX_END_S) end = MAX_END_S;
     let text = typeof seg.text === "string" ? seg.text : String(seg.text ?? "");
     if (text.length > MAX_TEXT_CHARS) text = text.slice(0, MAX_TEXT_CHARS);
-    return { ...seg, start, end, text };
+    return applyWordClock({ ...seg, start, end, text });
   });
 }
 
