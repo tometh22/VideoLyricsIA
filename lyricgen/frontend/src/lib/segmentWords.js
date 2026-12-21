@@ -2,9 +2,10 @@
 // same delta; an incompatible resize/legacy payload must use the renderer's
 // synthesized fallback rather than retaining clocks outside the new line.
 //
-// Words are current only when they still spell the visible text and the first
-// clock starts within WORD_ONSET_SKEW_S of the line. Staging lead-in is 0.4 s,
-// so 0.5 s keeps a normal lead-in and drops the 2–3 s late clocks from CR459.
+// Words stay usable when they still spell the visible text and sit in the
+// line window. A first clock more than WORD_ONSET_SKEW_S after the line start
+// is kept on an untouched line (the caption may open early) and dropped when
+// a resize moves the window away from those clocks.
 
 export const WORD_ONSET_SKEW_S = 0.5;
 
@@ -30,7 +31,7 @@ export function validSegmentWords(words, start, end, text) {
   });
   if (!clocksOk) return false;
   if (text != null && String(text).trim() && !wordsMatchText(words, text)) return false;
-  return words[0].start - start <= WORD_ONSET_SKEW_S;
+  return true;
 }
 
 export function applyWordClock(segment) {
@@ -39,6 +40,10 @@ export function applyWordClock(segment) {
   if (!text.trim()) return segment;
   const start = Number(segment.start);
   const end = Number(segment.end);
+  if (segment.words_stale && Array.isArray(segment.words) && segment.words.length) {
+    const { words: _dropped, ...rest } = segment;
+    return { ...rest, words_stale: true };
+  }
   if (validSegmentWords(segment.words, start, end, text)) {
     if (!segment.words_stale) return segment;
     const { words_stale: _stale, ...rest } = segment;
@@ -56,7 +61,8 @@ export function updateSegmentTiming(segment, start, end) {
   const isMove = Math.abs(delta - (end - Number(segment.end))) < 1e-4;
   if (isMove && validSegmentWords(words, Number(segment.start), Number(segment.end), segment.text)) {
     next.words = words.map(word => ({ ...word, start: word.start + delta, end: word.end + delta }));
-  } else if (validSegmentWords(words, start, end, segment.text)) {
+  } else if (validSegmentWords(words, start, end, segment.text)
+      && words[0].start - start <= WORD_ONSET_SKEW_S) {
     next.words = words;
   } else if (Array.isArray(words) && words.length) {
     next.words_stale = true;

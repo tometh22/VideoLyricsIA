@@ -901,14 +901,7 @@ def _resolve_word_timings(
                     ok = False
                     break
             if ok:
-                from word_clock import WORD_ONSET_SKEW_S
-                if cand and cand[0]["start"] - seg_start > WORD_ONSET_SKEW_S:
-                    # Late clocks inside a widened window (CR459) would paint
-                    # the line 2–3 s after it should appear. Synthesize from
-                    # the line window instead of trusting the stale onset.
-                    pass
-                else:
-                    return cand, "aligned"
+                return cand, "aligned"
         if ok and not cand:
             # Every aligned word sits wholly outside this window.
             return [], "empty"

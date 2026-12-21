@@ -24,11 +24,14 @@ describe('word clocks follow operator timing edits', () => {
     expect(applyWordClock({ ...row, text: 'chau mundo' })).toMatchObject({ text: 'chau mundo', words_stale: true });
     expect(applyWordClock({ ...row, text: 'chau mundo' })).not.toHaveProperty('words');
   });
-  it('drops clocks whose first onset is more than 0.5s after the line start', () => {
-    const late = { ...row, start: 1, words: [
+  it('keeps a late sung onset when the line window itself did not move', () => {
+    const late = { ...row, start: 1, end: 3, words: [
       { word: 'hola', start: 1.7, end: 2.1 }, { word: 'mundo', start: 2.2, end: 2.8 },
     ] };
-    expect(updateSegmentTiming(late, 1, 3)).not.toHaveProperty('words');
-    expect(updateSegmentTiming(late, 1, 3).words_stale).toBe(true);
+    expect(applyWordClock(late).words).toEqual(late.words);
+  });
+  it('drops clocks when a resize opens the line more than 0.5s before the first word', () => {
+    expect(updateSegmentTiming(row, 0.4, 3)).not.toHaveProperty('words');
+    expect(updateSegmentTiming(row, 0.4, 3).words_stale).toBe(true);
   });
 });

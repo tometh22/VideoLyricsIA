@@ -114,6 +114,17 @@ def _words_fit_window(words, line_start, line_end) -> bool:
     return overlap >= 0.25 * dur
 
 
+def _has_word_clocks(seg: dict) -> bool:
+    """Structural clocks only. The consistency pass must still see words that
+    overrun a short caption or start after an early line opening."""
+    w = seg.get("words")
+    return (
+        isinstance(w, list)
+        and len(w) > 0
+        and all(isinstance(x, dict) and "start" in x and "end" in x for x in w)
+    )
+
+
 def _has_valid_words(seg: dict) -> bool:
     from word_clock import words_are_current
     return words_are_current(seg)
@@ -481,7 +492,7 @@ def enforce_line_word_consistency(segments):
         out = []
         extended = trimmed = flagged = 0
         for seg in segments:
-            if not isinstance(seg, dict) or not _has_valid_words(seg):
+            if not isinstance(seg, dict) or not _has_word_clocks(seg):
                 out.append(seg)
                 continue
             if seg.get("locked") is True or seg.get("operator_locked") is True:

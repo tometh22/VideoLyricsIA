@@ -1,11 +1,18 @@
 """Single contract for per-word clocks on a lyric line.
 
-A line's ``words`` may drive karaoke / word-timed looks only when they still
-spell the visible text, sit inside the line window, and start within
-``WORD_ONSET_SKEW_S`` of ``segment.start``. Anything else is stale: the
-clocks are dropped and the line is marked so a later aligner can refill
-them. Lead-in on staging is 0.4 s, so a 0.5 s onset budget keeps a normal
-lead-in and still catches the 2–3 s late clocks from CR459.
+A line's ``words`` may drive karaoke / word-timed looks when they still
+spell the visible text and overlap the line window. Clocks that no longer
+match the text, have broken times, or landed on another part of the song
+are stale: they are dropped and the line is marked so a later aligner can
+refill them.
+
+A first word more than ``WORD_ONSET_SKEW_S`` after ``segment.start`` is a
+late onset. That gap is normal when a caption opens early so the viewer
+can read it, and word-timed looks must still paint that word on its sung
+onset. The same gap is stale after a text edit, merge, split, or resize
+that moved the window away from the clocks: those mutations drop the
+words. Pre-render flags every late onset and re-aligns the window; freshly
+aligned clocks replace the old ones when the aligner returns a usable set.
 """
 from __future__ import annotations
 
@@ -82,24 +89,48 @@ def word_clock_issue(segment: dict | None) -> str | None:
         we = _finite(word.get("end"))
         if ws is None or we is None or we <= ws:
             return "invalid_clocks"
-        if ws < start - WINDOW_EPS_S or we > end + WINDOW_EPS_S:
-            return "invalid_clocks"
         # 50 ms of aligner jitter between neighbouring words is still usable;
         # the renderer already clamps monotonicity at paint time.
         if ws + 0.05 < previous:
             return "invalid_clocks"
         if first_start is None:
             first_start = ws
-        previous = we
-    if first_start is not None and first_start - start > WORD_ONSET_SKEW_S:
-        return "late_onset"
+        previous = max(previous, we)
+    # Words may overrun a caption that ends too soon; the consistency pass
+    # uses that overrun to extend the line. Zero overlap means the clocks
+    # belong to another part of the song.
+    span_start = min(_finite(word.get("start")) for word in words)
+    span_end = max(_finite(word.get("end")) for word in words)
+    if min(end, span_end) - max(start, span_start) <= 0:
+        return "temporally_offset"
     return None
+
+
+def onset_skew_s(segment: dict | None) -> float | None:
+    """Seconds from ``segment.start`` to the first word, or None."""
+    if not isinstance(segment, dict):
+        return None
+    words = segment.get("words")
+    if not isinstance(words, list) or not words or not isinstance(words[0], dict):
+        return None
+    start = _finite(segment.get("start"))
+    first = _finite(words[0].get("start"))
+    if start is None or first is None:
+        return None
+    return first - start
+
+
+def onset_is_late(segment: dict | None) -> bool:
+    skew = onset_skew_s(segment)
+    return skew is not None and skew > WORD_ONSET_SKEW_S
 
 
 def words_are_current(segment: dict | None) -> bool:
     if not isinstance(segment, dict):
         return False
     if not str(segment.get("text") or "").strip():
+        return False
+    if segment.get("words_stale"):
         return False
     return word_clock_issue(segment) is None
 
@@ -111,9 +142,13 @@ def sanitize_segment_words(segment: dict) -> dict:
     if not text:
         return row
     issue = word_clock_issue(row)
-    if issue is None:
-        if row.get("words_stale"):
-            row.pop("words_stale", None)
+    if issue is None and not row.get("words_stale"):
+        return row
+    if issue is None and row.get("words_stale"):
+        # A stale mark means these clocks must not drive the renderer, even
+        # when the tokens still happen to match the visible text.
+        row.pop("words", None)
+        row["words_stale"] = True
         return row
     # A line that never carried clocks stays wordless. Only drop and mark
     # rows whose existing `words` no longer match the visible contract.
@@ -224,6 +259,8 @@ def inspect_pre_render(segments: list, extra_sung_spans: list | None = None) -> 
         if not text:
             continue
         issue = word_clock_issue(segment)
+        if issue is None and onset_is_late(segment):
+            issue = "late_onset"
         if issue:
             issues.append({
                 "index": index,
@@ -277,7 +314,8 @@ def realign_stale_windows(segments: list, audio_path: str | None, *, job_id: str
             out.append(segment)
             continue
         text = str(segment.get("text") or "").strip()
-        if not text or words_are_current(segment):
+        late = onset_is_late(segment)
+        if not text or (words_are_current(segment) and not segment.get("words_stale") and not late):
             out.append(segment)
             continue
         start = _finite(segment.get("start"))
@@ -300,6 +338,12 @@ def realign_stale_windows(segments: list, audio_path: str | None, *, job_id: str
                 out.append(candidate)
                 repaired += 1
                 continue
+        # A late onset whose clocks still match the text is acoustic evidence
+        # until a fresh alignment replaces it. Dropping it would paint the
+        # word at the line start, before it is sung.
+        if words_are_current(segment) and not segment.get("words_stale"):
+            out.append(segment)
+            continue
         out.append(sanitize_segment_words(segment))
     if repaired:
         logger.info("[WORD-CLOCK] CTC re-aligned %d stale window(s)", repaired)

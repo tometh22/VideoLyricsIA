@@ -31,10 +31,16 @@ def _cr459_line():
     }
 
 
-def test_cr459_late_words_are_stale_and_cleared():
+def test_cr459_late_words_are_flagged_and_stale_marks_clear_them():
     line = _cr459_line()
-    assert words_are_current(line) is False
-    cleaned = sanitize_segment_words(line)
+    # Matching clocks inside the window stay usable: the caption may open
+    # early, and the look must paint the word when it is sung.
+    assert words_are_current(line) is True
+    assert sanitize_segment_words(line)["words"] == line["words"]
+    report = inspect_pre_render([line])
+    assert report["counts"].get("late_onset") == 1
+    # A resize/edit that marked the line stale must not keep the late clocks.
+    cleaned = sanitize_segment_words({**line, "words_stale": True})
     assert "words" not in cleaned
     assert cleaned["words_stale"] is True
     assert cleaned["start"] == 211.73
@@ -56,6 +62,12 @@ def test_cr459_lead_in_of_half_a_second_keeps_words():
 
 def test_cr459_recover_treats_temporally_offset_words_as_missing():
     stale = _cr459_line()
+    stale["words"] = [
+        {"word": "cuando", "start": 240.05, "end": 240.40},
+        {"word": "te", "start": 240.45, "end": 240.70},
+        {"word": "vi", "start": 240.80, "end": 241.20},
+    ]
+    assert words_are_current(stale) is False
     reference = [{
         "start": 211.73,
         "end": 216.40,
@@ -72,11 +84,11 @@ def test_cr459_recover_treats_temporally_offset_words_as_missing():
 
 
 def test_cr459_word_look_does_not_paint_two_seconds_late():
-    stale = _cr459_line()
+    stale = {**_cr459_line(), "words_stale": True}
     prepared, report = prepare_segments_for_render([stale], audio_path=None)
     assert report["counts"].get("late_onset") == 1
     assert "words" not in prepared[0]
-    timings = _word_timings(stale["text"], stale["start"], stale["end"], stale["words"])
+    timings = _word_timings(stale["text"], stale["start"], stale["end"], prepared[0].get("words"))
     assert timings[0]["start"] == 211.73
     doc = build_look_ass(prepared, LOOKS["pincel"], width=1920, height=1080, duration=220)
     dialogue = [row for row in doc.splitlines() if row.startswith("Dialogue:") and "CUANDO" in row.upper()]
@@ -85,6 +97,25 @@ def test_cr459_word_look_does_not_paint_two_seconds_late():
     hours, minutes, seconds = stamp.split(":")
     onset = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
     assert onset < 212.3
+
+
+def test_cr459_late_onset_is_realigned_before_render(monkeypatch, tmp_path):
+    audio = tmp_path / "song.wav"
+    audio.write_bytes(b"fake")
+    line = _cr459_line()
+
+    def _align(audio_path, text, start, end, job_id=""):
+        return {"words": [
+            {"word": "cuando", "start": 211.80, "end": 212.20},
+            {"word": "te", "start": 212.25, "end": 212.45},
+            {"word": "vi", "start": 212.50, "end": 212.90},
+        ]}
+
+    monkeypatch.setattr("ctc_align.align_line", _align)
+    prepared, report = prepare_segments_for_render([line], audio_path=str(audio))
+    assert report["counts"].get("late_onset") == 1
+    assert prepared[0]["words"][0]["start"] == 211.80
+    assert prepared[0]["words"][0]["start"] - prepared[0]["start"] <= 0.5
 
 
 def test_cr542_empty_words_are_flagged_before_render():

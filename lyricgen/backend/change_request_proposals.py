@@ -226,7 +226,11 @@ def _text_operation(
     proposed = {**deepcopy(current), "text": proposed_text}
     for key in ("words", "word_timestamps", "tokens"):
         proposed.pop(key, None)
-    if any(key in current for key in ("words", "word_timestamps", "tokens")):
+    if (
+        any(key in current for key in ("words", "word_timestamps", "tokens"))
+        or current.get("words_stale")
+        or current.get("alignment_stale")
+    ):
         proposed["alignment_stale"] = True
     current_rows = [deepcopy(current)]
     proposed_rows = [proposed]
