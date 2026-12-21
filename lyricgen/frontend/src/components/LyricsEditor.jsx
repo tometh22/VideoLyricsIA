@@ -33,7 +33,7 @@ import { useLookVariant } from "../hooks/useLookVariant";
 import LookVariantPanel from "./LookVariantPanel";
 import { prettifySongTitle } from "../lib/prettifySongTitle";
 import { reseedPreservingIds, mintSegmentId } from "../lib/segmentIds";
-import { updateSegmentTiming } from "../lib/segmentWords";
+import { applyWordClock, updateSegmentTiming } from "../lib/segmentWords";
 import {
   clampBlockShiftDelta,
   shiftBlockWithinDuration,
@@ -3716,22 +3716,24 @@ export default function LyricsEditor({
         }
         const fallback = planSegmentSplit({ ...seg, text: `${lineA} ${lineB}`, words: undefined }, { splitTokenIndex: tokA });
         if (!fallback) { result.push(seg); continue; }
-        result.push({
+        result.push(applyWordClock({
           ...segNoWords,
           _id: nextId++,
           segment_id: mintSegmentId(),
           text: lineA,
           start: fallback.a.start,
           end: fallback.a.end,
-        });
-        result.push({
+          words_stale: true,
+        }));
+        result.push(applyWordClock({
           ...segNoWords,
           _id: nextId++,
           segment_id: mintSegmentId(),
           text: lineB,
           start: fallback.b.start,
           end: fallback.b.end,
-        });
+          words_stale: true,
+        }));
       }
       return result.sort((a, b) => a.start - b.start);
     });
@@ -3740,7 +3742,7 @@ export default function LyricsEditor({
   const updateText = (id, text) => {
     pushEditHistory();
     markLinesReviewedByEdit(id);
-    setEdited((prev) => prev.map((seg) => (seg._id === id ? { ...seg, text } : seg)));
+    setEdited((prev) => prev.map((seg) => (seg._id === id ? applyWordClock({ ...seg, text }) : seg)));
   };
 
   // Called on blur of a line's text input. If the operator changed a line
@@ -3954,14 +3956,14 @@ export default function LyricsEditor({
       if (!plan) return prev; // never create an empty line
       const nextId1 = prev.reduce((m, s) => Math.max(m, s._id), -1) + 1;
       const { words: _parentWords, ...segNoWords } = seg;
-      const half = (newId, part) => ({
+      const half = (newId, part) => applyWordClock({
         ...segNoWords, _id: newId, segment_id: mintSegmentId(),
         text: part.text, start: part.start, end: part.end,
         ...(requireLineReview && plan.timing !== "words" ? {
           review: true,
           timing_validation: { status: "unvalidated", reason: "estimated_split" },
         } : {}),
-        ...(part.words ? { words: part.words } : {}),
+        ...(part.words ? { words: part.words } : { words_stale: true }),
       });
       return [
         ...prev.slice(0, idx), half(nextId1, plan.a), half(nextId1 + 1, plan.b),
@@ -4005,7 +4007,7 @@ export default function LyricsEditor({
       if (idx === -1 || idx >= prev.length - 1) return prev;
       // lib/splitWords.mergeLineRows: both lines' clocks (recovered from the
       // recognizer evidence when a row lost its `words`) travel together.
-      const merged = mergeLineRows(prev[idx], prev[idx + 1]);
+      const merged = applyWordClock(mergeLineRows(prev[idx], prev[idx + 1]));
       return [...prev.slice(0, idx), merged, ...prev.slice(idx + 2)];
     });
   };

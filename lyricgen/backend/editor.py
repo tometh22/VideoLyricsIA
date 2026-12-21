@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from database import AuditLog, EditorDocument, EditorVersion, Job, User
 from segment_timing import sort_segments_chronologically
+from word_clock import sanitize_segment_words
 
 EDITOR_REASONS = {
     "autosave", "manual", "restore", "approve", "conflict", "migration",
@@ -163,12 +164,12 @@ def normalize_segments(value: Any) -> list[dict]:
         # (`words`, `locked`, `review`, `pos`, `scale`, `rot`, future flags).
         # Normalise only the canonical values instead of silently deleting
         # metadata when a legacy job is migrated into Editor 2.0.
-        normalized.append({
+        normalized.append(sanitize_segment_words({
             **segment,
             "start": round(start, 4),
             "end": round(end, 4),
             "text": text,
-        })
+        }))
     # Editor rows are an operator-owned snapshot. A rebase/insert can append
     # a row whose time precedes its neighbours: sort it, never reinterpret
     # that array order as an alignment defect or silently delete occurrences.

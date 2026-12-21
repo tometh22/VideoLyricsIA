@@ -16499,6 +16499,8 @@ async def save_segments(
     # cursor / clamp logic referenced the wrong neighbors. Origin: Una
     # Vez Más — Viejas Locas (agus.cafisi, 2026-05-18).
     segs = sorted(segs, key=lambda s: float(s.get("start", 0) or 0))
+    from word_clock import sanitize_segments_words
+    segs = sanitize_segments_words(segs)
 
     # Reconcile the durable document before evaluating OCC so both legacy and
     # Editor 2.0 clients advance one shared monotonic revision.

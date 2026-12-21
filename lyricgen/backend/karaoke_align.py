@@ -114,13 +114,20 @@ def _words_fit_window(words, line_start, line_end) -> bool:
     return overlap >= 0.25 * dur
 
 
-def _has_valid_words(seg: dict) -> bool:
+def _has_word_clocks(seg: dict) -> bool:
+    """Structural clocks only. The consistency pass must still see words that
+    overrun a short caption or start after an early line opening."""
     w = seg.get("words")
     return (
         isinstance(w, list)
         and len(w) > 0
         and all(isinstance(x, dict) and "start" in x and "end" in x for x in w)
     )
+
+
+def _has_valid_words(seg: dict) -> bool:
+    from word_clock import words_are_current
+    return words_are_current(seg)
 
 
 def enrich_segments_with_word_timings(segments, audio_path):
@@ -138,6 +145,8 @@ def enrich_segments_with_word_timings(segments, audio_path):
         if not line_segs:
             return segments
         # Already aligned (e.g. a previous render cached words) → nothing to do.
+        # Token-mismatched or temporally offset clocks count as missing so a
+        # stale late `words` array cannot skip forced alignment.
         if all(_has_valid_words(s) for s in line_segs):
             return segments
 
@@ -157,6 +166,7 @@ def enrich_segments_with_word_timings(segments, audio_path):
         cursor = 0
         attached = 0
         retimed = 0
+        stripped = 0
         for seg in segments:
             txt = str(seg.get("text", "")).strip()
             if not txt:
@@ -179,6 +189,13 @@ def enrich_segments_with_word_timings(segments, audio_path):
                 # stuck near the top and no later wordless line could match.
                 merged.append(seg)
                 continue
+            if isinstance(seg.get("words"), list) and seg.get("words"):
+                # Stale clocks must not survive into the renderer while we
+                # look for a fresh forced-align match.
+                seg = dict(seg)
+                seg.pop("words", None)
+                seg["words_stale"] = True
+                stripped += 1
             if (
                 found
                 and _retime_enabled()
@@ -195,6 +212,7 @@ def enrich_segments_with_word_timings(segments, audio_path):
                 new_seg["start"] = min(float(w["start"]) for w in fw)
                 new_seg["end"] = max(float(w["end"]) for w in fw)
                 new_seg["words"] = fw
+                new_seg.pop("words_stale", None)
                 new_seg["retimed_by_forced_align"] = True
                 merged.append(new_seg)
                 attached += 1
@@ -202,6 +220,7 @@ def enrich_segments_with_word_timings(segments, audio_path):
             elif found and _words_fit_window(found["words"], seg.get("start"), seg.get("end")):
                 new_seg = dict(seg)
                 new_seg["words"] = found["words"]  # keep operator start/end
+                new_seg.pop("words_stale", None)
                 merged.append(new_seg)
                 attached += 1
             else:
@@ -212,7 +231,7 @@ def enrich_segments_with_word_timings(segments, audio_path):
 
         if not attached:
             logger.info("[KARAOKE] forced-align returned no matching lines — using synthesis")
-            return segments
+            return merged if stripped else segments
         logger.info(
             "[KARAOKE] attached forced-align word timing to %d/%d lines (%d re-timed)",
             attached, len(line_segs), retimed,
@@ -227,9 +246,8 @@ def _words_match_text(seg: dict) -> bool:
     """True when the line's `words` still spell its text. An edit that changes
     a word ("amor" -> "vos") can keep the old array; the renderer then rejects
     it and spreads the line evenly, so such words count as missing here."""
-    tokens = [_norm(t) for t in str(seg.get("text", "")).split()]
-    words = [_norm(str(w.get("word", ""))) for w in seg.get("words") or []]
-    return [t for t in tokens if t] == [w for w in words if w]
+    from word_clock import display_tokens, word_tokens
+    return display_tokens(seg.get("text", "")) == word_tokens(seg.get("words"))
 
 
 def recover_words_from_reference(segments, reference_segments, *,
@@ -271,9 +289,17 @@ def recover_words_from_reference(segments, reference_segments, *,
         out, changed = [], 0
         for seg in segments:
             txt = str(seg.get("text", "")).strip()
-            if not txt or (_has_valid_words(seg) and _words_match_text(seg)):
+            if not txt or _has_valid_words(seg):
                 out.append(seg)
                 continue
+            if isinstance(seg.get("words"), list) and seg.get("words"):
+                # Mismatched tokens or a late onset are missing clocks, not
+                # reusable evidence. Drop them before recovering from the
+                # original transcription.
+                seg = dict(seg)
+                seg.pop("words", None)
+                seg["words_stale"] = True
+                changed += 1
             try:
                 start, end = float(seg["start"]), float(seg["end"])
             except (KeyError, TypeError, ValueError):
@@ -336,6 +362,7 @@ def recover_words_from_reference(segments, reference_segments, *,
                 continue
             new_seg = dict(seg)
             new_seg["words"] = words
+            new_seg.pop("words_stale", None)
             out.append(new_seg)
             changed += 1
         if not changed:
@@ -465,7 +492,7 @@ def enforce_line_word_consistency(segments):
         out = []
         extended = trimmed = flagged = 0
         for seg in segments:
-            if not isinstance(seg, dict) or not _has_valid_words(seg):
+            if not isinstance(seg, dict) or not _has_word_clocks(seg):
                 out.append(seg)
                 continue
             if seg.get("locked") is True or seg.get("operator_locked") is True:

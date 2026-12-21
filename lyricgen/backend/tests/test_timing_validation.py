@@ -90,7 +90,13 @@ def test_quality_diagnostic_and_editor_serialization_preserve_payload():
     rows = annotate_provider_evidence(broken_rows(), timing_source="forced_align")
     original = deepcopy(rows)
     serialized = normalize_segments(rows)
-    assert serialized == rows == original
+    # Degenerate word clocks (start == end) are no longer a durable payload:
+    # the words contract drops them and marks the line stale. Usable clocks
+    # and every other field still round-trip unchanged.
+    assert serialized[0]["words"] == rows[0]["words"]
+    assert "words" not in serialized[1]
+    assert serialized[1]["words_stale"] is True
+    assert rows == original
     quality = evaluate(rows, {})
     assert any(r["code"] == "word_timing_not_validated" for r in quality["reasons"])
     assert rows == original

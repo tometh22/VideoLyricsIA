@@ -801,6 +801,18 @@ def _cap_center(path: str, fs: float, y: float) -> int:
     return int(round(y + (cap + desc - asc) / 2.0))
 
 
+def _line_word_timings(display: str, start: float, end: float, raw_words) -> list[dict]:
+    """Word clocks for a look. A non-empty line never returns []: missing or
+    foreign clocks synthesize across the line window so the lyric still paints
+    on time instead of disappearing."""
+    timings = _ass._word_timings(display, start, end, raw_words)
+    if timings:
+        return timings
+    if (display or "").split():
+        return _ass._word_timings(display, start, end, None)
+    return []
+
+
 def _word_onsets(timings: list[dict], start: float, end: float) -> list[float]:
     """Perceptual onset of each word (30 ms early), monotonic, in the line."""
     out: list[float] = []
@@ -2378,7 +2390,7 @@ def build_look_ass(
         tokens = display.split()
         base_fs = fs_for(len(display))
         if look.layout == "kinetic":
-            timings = _ass._word_timings(display, start, end, seg.get("words"))
+            timings = _line_word_timings(display, start, end, seg.get("words"))
             if not timings:
                 continue
             events.extend(_kinetic_events(look, n, tokens, timings, start, end,
@@ -2387,7 +2399,7 @@ def build_look_ass(
                                           beats or [], key_m, key_family))
             continue
         if look.motion in WORD_MOTIONS:
-            timings = _ass._word_timings(display, start, end, seg.get("words"))
+            timings = _line_word_timings(display, start, end, seg.get("words"))
             if not timings:
                 continue
             args = (look, tokens, timings, start, end, base_fs, width, height,
@@ -2401,7 +2413,7 @@ def build_look_ass(
                 events.extend(_word_window_events(*args))
             continue
         if look.layout in ("build", "block", "arc"):
-            timings = _ass._word_timings(display, start, end, seg.get("words"))
+            timings = _line_word_timings(display, start, end, seg.get("words"))
             if not timings:
                 continue
             if look.layout == "build":

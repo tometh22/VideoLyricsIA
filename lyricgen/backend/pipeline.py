@@ -2640,6 +2640,10 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
             if (lyrics_animation in ("karaoke", "word_reveal")
                     or _looks.needs_word_timings(lyric_look)):
                 import karaoke_align
+                from word_clock import prepare_segments_for_render
+                segments, _word_report = prepare_segments_for_render(
+                    segments, mp3_path, job_id=job_id,
+                )
                 _enriched = karaoke_align.enrich_segments_with_word_timings(segments, mp3_path)
                 _enriched = _recover_words_from_editor_original(job_id, _enriched)
                 if _enriched is not segments:
@@ -19763,6 +19767,13 @@ def generate_lyric_video(
         dropped = before - len(segments)
         if dropped:
             logger.info("[RENDER] dropped %s blank segment(s) before render", dropped)
+        try:
+            from word_clock import prepare_segments_for_render
+            segments, _word_report = prepare_segments_for_render(
+                segments, mp3_path,
+            )
+        except Exception as exc:  # noqa: BLE001 — never block a render on the clock check
+            logger.warning("[PRE-RENDER] word-clock prepare failed (%s)", exc)
 
     # Title shown on the card — resolved once and shared by both render
     # paths (libass below, moviepy further down).
@@ -22774,6 +22785,10 @@ def run_edit_pipeline(
         if (lyrics_animation in ("karaoke", "word_reveal")
                 or _looks.needs_word_timings(lyric_look)):
             import karaoke_align
+            from word_clock import prepare_segments_for_render
+            segments, _word_report = prepare_segments_for_render(
+                segments, mp3_path, job_id=job_id,
+            )
             _enriched = karaoke_align.enrich_segments_with_word_timings(segments, mp3_path)
             _enriched = _recover_words_from_editor_original(job_id, _enriched)
             if _enriched is not segments:
