@@ -1802,6 +1802,10 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
                     finally:
                         _dbs.close()
                     _prev = (_row[0] if _row else None) or {}
+                    # The grade opt-out lives on the row, not in pipeline
+                    # kwargs, so a retry/regenerate keeps it without a new
+                    # worker argument.
+                    _look_rp = _llr.with_persisted_bg_grade(_look_rp, _prev)
                     for _k in ("lyric_genre_detected",):
                         if _prev.get(_k):
                             _look_rp[_k] = _prev[_k]

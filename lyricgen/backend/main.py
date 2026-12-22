@@ -13277,6 +13277,11 @@ class EditJobRequest(BaseModel):
     lyric_font_key: str | None = Field(default=None, max_length=32)
     lyric_alt_color: str | None = Field(default=None, max_length=8)
     lyric_accent_color: str | None = Field(default=None, max_length=8)
+    # False = no aplicar el grade de color del look sobre el fondo (el
+    # duotono de Duotono, o cualquier tinte del look). La tipografía, el
+    # layout y la portada quedan. None = no cambia. Ausente en jobs viejos
+    # = el grade se aplica, igual que hoy. True = volver a aplicarlo.
+    lyric_look_bg_grade: bool | None = Field(default=None)
     # Explicit ack that the caller understands re-syncing lyrics on a job
     # already published to YouTube will update R2 but NOT replace the
     # YouTube video file (the YouTube API doesn't allow file replacement,
@@ -18039,6 +18044,7 @@ def _lyric_edit_has_visual_override(body) -> bool:
         "effect", "lyrics_animation", "line_transition", "lyric_look",
         "lyric_color", "lyric_genre", "lyric_variant", "lyric_font_main",
         "lyric_font_key", "lyric_alt_color", "lyric_accent_color",
+        "lyric_look_bg_grade",
         "artist", "song_title", "title_template", "title_size",
         "title_artist_font", "title_song_font", "title_song_break",
         "background_hint", "background_mode", "movement_style", "genre",
@@ -18945,6 +18951,18 @@ def request_edit(
             _rp.pop("lyric_variant_sig", None)
             edit_params["lyric_variant"] = ""
         _rp["lyric_look"] = _look
+        job.render_params = _rp
+    # Grade del look sobre el fondo. None = no cambia (los jobs sin la key
+    # siguen teñidos como hoy). False = sacar sólo ese filtro: la tipografía,
+    # el layout y la portada del look quedan, y el video de fondo vuelve a
+    # sus colores (barras negras incluidas). True = volver a aplicar el grade.
+    # No toca lyric_variant ni la letra: un edit de tipografía puede mandar
+    # sólo este flag.
+    if body.lyric_look_bg_grade is not None:
+        _bg_grade = bool(body.lyric_look_bg_grade)
+        edit_params["lyric_look_bg_grade"] = _bg_grade
+        _rp = dict(job.render_params or {})
+        _rp["lyric_look_bg_grade"] = _bg_grade
         job.render_params = _rp
     _apply_lyric_variant_edit(body, job, edit_params)
     if body.edit_type == "lyrics":
