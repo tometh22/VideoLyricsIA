@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session, load_only
 import delivery_freshness
 from auth import get_current_user, has_scenes_access
 from database import AuditLog, BackgroundAsset, BatchCampaign, BatchCampaignItem, Delivery, DeliveryChangeRequest, EditorDocument, Job, get_db, scoped_deliveries_db
-from batch_campaigns import _campaign_or_404, _require_manager, _require_scope, _aware
+from batch_campaigns import _campaign_or_404, _require_manager, _require_scope_or_grant, _aware
 from campaign_review_access import can_assign_campaign_delivery
 from campaign_models import VEO_LITE, effective_veo_assignment, veo_models
 
@@ -240,7 +240,7 @@ def apportion(groups, count, mode):
 
 
 def _campaign(db, campaign_id, user, write=False):
-    _require_scope(user)
+    _require_scope_or_grant(user)
     campaign = _campaign_or_404(db, campaign_id, user)
     if write:
         if not can_assign_campaign_delivery(db, campaign, user):

@@ -177,6 +177,13 @@ def _scope_enabled(user: dict) -> bool:
 
 
 def _require_scope(user: dict) -> None:
+    """Tenant feature gate. Creating a campaign stays behind this check."""
+    if not _scope_enabled(user):
+        raise HTTPException(status_code=404, detail="Batch campaigns are not enabled.")
+
+
+def _require_scope_or_grant(user: dict) -> None:
+    """A grant opens authorized campaigns, never campaign creation."""
     if _scope_enabled(user):
         return
     # A cross-tenant reviewer grant is enough to open the granted campaign
@@ -576,7 +583,7 @@ def list_campaigns(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     query = db.query(BatchCampaign)
     if current_user.get("role") != "admin":
         query = query.filter(or_(
@@ -600,7 +607,7 @@ def get_campaign(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     return _summary(db, _campaign_or_404(db, campaign_id, current_user))
 
 
@@ -611,7 +618,7 @@ def patch_campaign(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     _require_manager(campaign, current_user)
     campaign = db.query(BatchCampaign).filter_by(id=campaign_id).populate_existing().with_for_update().one()
@@ -653,7 +660,7 @@ def list_campaign_items(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     _campaign_or_404(db, campaign_id, current_user)
     rows = _campaign_rows(db, campaign_id)
     from reviewer_campaign_product import campaign_payload
@@ -705,7 +712,7 @@ def patch_campaign_item(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     _require_manager(campaign, current_user)
     db.query(BatchCampaign).filter_by(id=campaign_id).with_for_update().one()
@@ -772,7 +779,7 @@ def restore_campaign_item(
 
 
 def _set_item_discard(db, campaign_id, item_id, user, reason):
-    _require_scope(user)
+    _require_scope_or_grant(user)
     campaign = _campaign_or_404(db, campaign_id, user)
     if user.get("role") != "admin" and campaign.tenant_id != user["tenant_id"]:
         raise HTTPException(status_code=403, detail="Reviewers cannot discard campaign items.")
@@ -830,7 +837,7 @@ def create_upload_session(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     _require_manager(campaign, current_user)
     # 48 bits, short enough to type but impractical to brute-force during
@@ -1186,7 +1193,7 @@ def claim_next_review(
     artist: str | None = None,
     reviewed_by: str | None = None,
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     if campaign.status != "active":
         raise HTTPException(status_code=409, detail="Campaign is not reviewable.")
@@ -1357,7 +1364,7 @@ def approve_campaign_lyrics(
     db: Session = Depends(get_db),
 ):
     """Bind one explicit song-level approval to the exact editor snapshot."""
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     job = db.query(Job).filter(
         Job.job_id == job_id,
@@ -2108,7 +2115,7 @@ def review_queue(
     db: Session = Depends(get_db),
 ):
     """Operational queue for pre-background and post-render review."""
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     pairs = _review_queue_rows(db, campaign.id)
     job_ids = [job.job_id for _, job in pairs if job is not None]
@@ -2491,7 +2498,7 @@ def claim_next_stage_review(
             artist=artist,
             reviewed_by=reviewed_by,
         )
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     if campaign.status != "active":
         raise HTTPException(status_code=409, detail="Campaign is not reviewable.")
@@ -2957,7 +2964,7 @@ def retry_campaign_item(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     _require_manager(campaign, current_user)
     if campaign.status != "active":

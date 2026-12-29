@@ -57,7 +57,7 @@ import VersionHistory from "./VersionHistory";
 import WrapWarningDialog from "./WrapWarningDialog";
 import QualityProposalPanel from "./QualityProposalPanel";
 import LyricReviewPanel from "./LyricReviewPanel";
-import { applyReviewItem, dismissReviewItem, validItems } from "../lib/lyricReview";
+import { applyReviewItem, dismissReviewItem, requiredItemsForScope, validItems } from "../lib/lyricReview";
 import { findAlertLineIndex } from "../lib/heardWords";
 import CompleteReviewerCandidate from "./CompleteReviewerCandidate";
 import LocalGenlyModelCandidate from "./LocalGenlyModelCandidate";
@@ -775,6 +775,11 @@ export default function LyricsEditor({
   disableBeforeUnload = false,
   disableAutosave = false,
   submitLabel = null,
+  // Alcance de la aprobación que va a mandar el servidor: "full" en la
+  // revisión de letra, "none" si el edit no toca la letra, "missing_only"
+  // en un pedido de cambio. El guard de puntos pendientes sigue ese alcance.
+  lyricReviewScope = "full",
+  resolveLyricReviewScope = null,
   requireLineReview = false,
   preferApprovedVersion = false,
   // Optional audio peak envelope for the timeline waveform, fetched by the
@@ -3146,8 +3151,8 @@ export default function LyricsEditor({
       : validItems(lyricReview?.items).filter((item) => !reviewResolvedIds.has(item.id))
   ), [lyricReview, lyricReviewMode, reviewResolvedIds]);
   const pendingRequiredReviewItems = useMemo(
-    () => pendingReviewItems.filter((item) => item.required),
-    [pendingReviewItems],
+    () => requiredItemsForScope(pendingReviewItems, lyricReviewScope),
+    [pendingReviewItems, lyricReviewScope],
   );
   const lyricReviewMustDecide = Boolean(lyricReview?.require_agreeing) && pendingRequiredReviewItems.length > 0;
   const lineIdForReviewItem = useCallback((item, segments = editedRef.current) => {
@@ -4645,10 +4650,16 @@ export default function LyricsEditor({
       setLanguageResolutionOpen(true);
       return;
     }
-    if (lyricReviewMustDecide) {
+    const approvalReviewScope = typeof resolveLyricReviewScope === "function"
+      ? resolveLyricReviewScope(approvalSegments)
+      : lyricReviewScope;
+    const approvalRequiredItems = requiredItemsForScope(
+      pendingReviewItems, approvalReviewScope,
+    );
+    if (lyricReview?.require_agreeing && approvalRequiredItems.length > 0) {
       openPendingLyricReview();
       toast({
-        message: `Quedan ${pendingRequiredReviewItems.length} ${pendingRequiredReviewItems.length === 1 ? "punto" : "puntos"} de la revisión rápida por decidir. Elegí «Corregir» o «Dejar como está».`,
+        message: `Quedan ${approvalRequiredItems.length} ${approvalRequiredItems.length === 1 ? "punto" : "puntos"} de la revisión rápida por decidir. Elegí «Corregir» o «Dejar como está».`,
         tone: "error",
       });
       return;

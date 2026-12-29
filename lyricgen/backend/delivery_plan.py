@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session, load_only
 
 from auth import get_current_user
-from batch_campaigns import _aware, _campaign_or_404, _require_manager, _require_scope
+from batch_campaigns import _aware, _campaign_or_404, _require_manager, _require_scope_or_grant
 from campaign_review_access import can_assign_campaign_delivery
 from campaign_creative import (
     ASSIGNMENT, KEY, Group, _plan, effective_settings,
@@ -138,7 +138,7 @@ def balance(fixed, pending):
 
 
 def _authorize(db, user, campaign_id, portal_id, write=False):
-    _require_scope(user)
+    _require_scope_or_grant(user)
     if bool(campaign_id) == bool(portal_id):
         raise HTTPException(422, "Elegí una campaña o una cuenta")
     if portal_id:

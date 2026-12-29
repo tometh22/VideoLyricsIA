@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyPunctuation, applyReviewItem, diffTokens, dismissReviewItem, replaceWords, validItems,
+  applyPunctuation, applyReviewItem, diffTokens, dismissReviewItem, replaceWords,
+  requiredItemsForScope, validItems,
 } from "./lyricReview";
 
 const occ = (segment_id, fix, start = 0) => ({ line_segment_id: segment_id, start, end: start + 1, fix });
@@ -179,6 +180,18 @@ describe("lyric review fixes", () => {
       .toEqual([{ id: "c", occurrences: [{ fix: {} }] }]);
     expect(validItems(undefined)).toEqual([]);
   });
+});
+
+it("scopes required review items to the approval that will actually run", () => {
+  const items = [
+    { id: "style", required: true, kind: "wording", style_rule: true, occurrences: [occ("a", { type: "replace" })] },
+    { id: "missing", required: true, kind: "missing", occurrences: [occ("b", { type: "insert" })] },
+    { id: "wording", required: true, kind: "wording", occurrences: [occ("c", { type: "replace" })] },
+    { id: "optional", required: false, kind: "missing", occurrences: [occ("d", { type: "insert" })] },
+  ];
+  expect(requiredItemsForScope(items, "none")).toEqual([]);
+  expect(requiredItemsForScope(items, "missing_only").map((item) => item.id)).toEqual(["style", "missing"]);
+  expect(requiredItemsForScope(items, "full").map((item) => item.id)).toEqual(["style", "missing", "wording"]);
 });
 
 it("keeps inspect-only phrase-structure notices from modifying locked cards", () => {

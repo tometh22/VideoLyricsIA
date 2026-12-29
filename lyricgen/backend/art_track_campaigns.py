@@ -29,7 +29,7 @@ import delivery_freshness
 import storage
 import delivery_freshness
 from auth import get_current_user, has_art_track_access
-from batch_campaigns import _campaign_or_404, _now, _require_manager, _require_scope
+from batch_campaigns import _campaign_or_404, _now, _require_manager, _require_scope_or_grant
 from database import (
     AuditLog, BatchCampaign, BatchCampaignAsset, BatchCampaignItem, DeliveryBatch,
     DeliveryBatchItem, Job, JobOutboxEvent, SessionLocal, get_db, get_deliveries_db,
@@ -244,7 +244,7 @@ def register_art_manifest(
     if not art_track_feature_enabled():
         raise HTTPException(status_code=404, detail="Art-track campaigns are not enabled.")
     if current_user.get("role") != "uploader":
-        _require_scope(current_user)
+        _require_scope_or_grant(current_user)
     if current_user.get("role") != "uploader" and not has_art_track_access(current_user):
         raise HTTPException(status_code=403, detail="Art Track is not enabled for this account.")
     campaign = _campaign_art_or_409(db, campaign_id, current_user)
@@ -399,7 +399,7 @@ def register_art_manifest(
 
 @router.get("/art-track-campaigns/{campaign_id}/assets")
 def list_art_assets(campaign_id: str, role: str | None = Query(default=None), current_user: dict = Depends(_asset_auth), db: Session = Depends(get_db)):
-    if current_user.get("role") != "uploader": _require_scope(current_user)
+    if current_user.get("role") != "uploader": _require_scope_or_grant(current_user)
     campaign = _campaign_art_or_409(db, campaign_id, current_user)
     if current_user.get("role") == "uploader" and current_user.get("campaign_id") != campaign.id:
         raise HTTPException(status_code=404, detail="Campaign not found.")
@@ -488,7 +488,7 @@ def art_asset_complete(asset_id: str, body: AssetComplete, current_user: dict = 
 
 @router.post("/art-track-campaigns/{campaign_id}/associations/confirm")
 def confirm_associations(campaign_id: str, body: AssociationConfirmation, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    _require_scope(current_user); campaign = _campaign_art_or_409(db, campaign_id, current_user); _require_manager(campaign, current_user)
+    _require_scope_or_grant(current_user); campaign = _campaign_art_or_409(db, campaign_id, current_user); _require_manager(campaign, current_user)
     if campaign.status != "active":
         raise HTTPException(status_code=409, detail="Campaign is not active.")
     query = db.query(BatchCampaignItem).filter(BatchCampaignItem.campaign_id == campaign.id)
@@ -503,7 +503,7 @@ def confirm_associations(campaign_id: str, body: AssociationConfirmation, curren
 
 @router.patch("/art-track-campaigns/{campaign_id}/associations/{item_id}")
 def patch_association(campaign_id: str, item_id: str, body: AssociationPatch, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    _require_scope(current_user); campaign = _campaign_art_or_409(db, campaign_id, current_user); _require_manager(campaign, current_user)
+    _require_scope_or_grant(current_user); campaign = _campaign_art_or_409(db, campaign_id, current_user); _require_manager(campaign, current_user)
     if campaign.status != "active":
         raise HTTPException(status_code=409, detail="Campaign is not active.")
     item = db.query(BatchCampaignItem).filter(BatchCampaignItem.id == item_id, BatchCampaignItem.campaign_id == campaign.id).with_for_update().first()
@@ -530,7 +530,7 @@ def patch_association(campaign_id: str, item_id: str, body: AssociationPatch, cu
 
 @router.post("/art-track-campaigns/{campaign_id}/start-rendering")
 def start_art_rendering(campaign_id: str, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     if not art_track_feature_enabled(): raise HTTPException(status_code=404, detail="Art-track campaigns are not enabled.")
     if not has_art_track_access(current_user): raise HTTPException(status_code=403, detail="Art Track is not enabled for this account.")
     campaign = _campaign_art_or_409(db, campaign_id, current_user); _require_manager(campaign, current_user)
@@ -637,7 +637,7 @@ def _fingerprint(job: Job) -> str:
 @router.post("/art-track-campaigns/{campaign_id}/delivery-preview")
 @router.post("/campaigns/{campaign_id}/deliveries/preview")
 def delivery_preview(campaign_id: str, destination_portal: str | None = Query(default=None), current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    _require_scope(current_user); campaign = _campaign_for_delivery(db, campaign_id, current_user)
+    _require_scope_or_grant(current_user); campaign = _campaign_for_delivery(db, campaign_id, current_user)
     destination = (destination_portal or campaign.destination_portal or "argentina").lower()
     if destination not in DESTINATIONS: raise HTTPException(status_code=400, detail="destination_portal must be argentina or chile")
     if campaign.kind == "art_track":
@@ -716,7 +716,7 @@ def delivery_change_request_guard(campaign_id: str, job_ids: str = Query(default
     pedidos abiertos y ofrecer "Publicar igual"; el envío vuelve a evaluarlo.
     """
     import change_request_publish_guard as guard
-    _require_scope(current_user); campaign = _campaign_for_delivery(db, campaign_id, current_user)
+    _require_scope_or_grant(current_user); campaign = _campaign_for_delivery(db, campaign_id, current_user)
     wanted = [value for value in job_ids.split(",") if value][:1000]
     if campaign.kind == "art_track":
         query = db.query(Job).join(BatchCampaignItem, Job.campaign_item_id == BatchCampaignItem.id).filter(BatchCampaignItem.campaign_id == campaign.id)
@@ -747,7 +747,7 @@ def delivery_publish_review(campaign_id: str, job_ids: str = Query(default="", m
     total por canción; el envío vuelve a calcularlo y exige sus tokens.
     """
     import publish_review
-    _require_scope(current_user); campaign = _campaign_for_delivery(db, campaign_id, current_user)
+    _require_scope_or_grant(current_user); campaign = _campaign_for_delivery(db, campaign_id, current_user)
     current = publish_review.mode()
     if current != "prompt" or campaign.kind == "art_track":
         return {"mode": current, "available": True, "summaries": [], "totals": publish_review.totals([])}
@@ -866,7 +866,7 @@ def _validated_close_intents(db, ddb, campaign, candidates, destination, body) -
 @router.post("/art-track-campaigns/{campaign_id}/deliveries")
 @router.post("/campaigns/{campaign_id}/deliveries")
 def create_delivery_batch(campaign_id: str, body: DeliveryCreate, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db), ddb: Session = Depends(get_deliveries_db)):
-    _require_scope(current_user); campaign = _campaign_for_delivery(db, campaign_id, current_user); _require_manager(campaign, current_user)
+    _require_scope_or_grant(current_user); campaign = _campaign_for_delivery(db, campaign_id, current_user); _require_manager(campaign, current_user)
     if body.item_ids is not None and body.job_ids is not None:
         raise HTTPException(status_code=400, detail="Elegí item_ids o job_ids, no ambos.")
     destination = (body.destination_portal or campaign.destination_portal or "argentina").lower()
@@ -1008,7 +1008,7 @@ def create_delivery_batch(campaign_id: str, body: DeliveryCreate, current_user: 
 @router.get("/art-track-delivery-operations/{operation_id}")
 @router.get("/delivery-operations/{operation_id}")
 def get_delivery_batch(operation_id: str, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     query = db.query(DeliveryBatch).filter(DeliveryBatch.id == operation_id)
     if current_user.get("role") != "admin":
         query = query.filter(DeliveryBatch.tenant_id == current_user["tenant_id"])
@@ -1155,7 +1155,7 @@ def reconcile_stalled_delivery_batches(db: Session, limit: int = 20) -> int:
 @router.post("/delivery-operations/{operation_id}/retry")
 def retry_delivery_batch(operation_id: str, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     """Retry the failed or never-processed items of an operation."""
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     query = db.query(DeliveryBatch).filter(DeliveryBatch.id == operation_id)
     if current_user.get("role") != "admin":
         query = query.filter(DeliveryBatch.tenant_id == current_user["tenant_id"])

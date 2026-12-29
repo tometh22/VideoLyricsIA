@@ -29,7 +29,7 @@ from batch_campaigns import (
     _aware,
     _campaign_or_404,
     _phase,
-    _require_scope,
+    _require_scope_or_grant,
 )
 from database import BatchCampaign, BatchCampaignItem, Job, User, get_db
 
@@ -422,7 +422,7 @@ def campaign_pipeline(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     snapshot = build_pipeline(db, campaign)
     snapshot["can_manage"] = current_user.get("role") == "admin" or campaign.created_by == current_user.get("id")

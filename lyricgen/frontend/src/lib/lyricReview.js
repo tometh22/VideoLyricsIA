@@ -349,3 +349,15 @@ export function validItems(items) {
       && item.occurrences.every((occ) => occ && occ.fix),
   );
 }
+
+// Mismo filtro que lyric_review.required_for_scope: "none" no bloquea,
+// "missing_only" sólo letra faltante o regla de estilo, el resto exige
+// cada punto obligatorio todavía sin decidir.
+export function requiredItemsForScope(items, scope = "full") {
+  if (scope === "none") return [];
+  const required = validItems(items).filter((item) => item.required);
+  if (scope === "missing_only") {
+    return required.filter((item) => item.kind === "missing" || item.style_rule);
+  }
+  return required;
+}

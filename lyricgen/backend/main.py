@@ -1066,11 +1066,23 @@ def _background_asset_is_available(asset: "BackgroundAsset") -> bool:
     return bool(local_path and os.path.isfile(local_path))
 
 
-def _user_can_use_asset(asset: "BackgroundAsset", current_user: dict) -> bool:
-    """Tenant gate: only platform super-admins bypass asset ownership."""
+def _user_can_use_asset(
+    asset: "BackgroundAsset",
+    current_user: dict,
+    *,
+    allowed_owner_tenant_id: str | None = None,
+) -> bool:
+    """Tenant gate: only platform super-admins bypass asset ownership.
+
+    ``allowed_owner_tenant_id`` is the already-authorized campaign tenant.
+    It lets a granted reviewer use that campaign's library without opening
+    assets that belong to any other tenant.
+    """
     if current_user.get("is_super_admin"):
         return True
     if asset.owner_tenant_id is None:
+        return True
+    if allowed_owner_tenant_id and asset.owner_tenant_id == allowed_owner_tenant_id:
         return True
     return asset.owner_tenant_id == current_user.get("tenant_id")
 
@@ -1239,6 +1251,7 @@ def _resolve_library_background(
     db: Session,
     job_dir: str,
     job_id: str,
+    allowed_owner_tenant_id: str | None = None,
 ):
     """Common library-asset resolver shared by /upload and /generate.
 
@@ -1259,7 +1272,9 @@ def _resolve_library_background(
     )
     if not asset:
         raise HTTPException(status_code=404, detail="Background not found.")
-    if not _user_can_use_asset(asset, current_user):
+    if not _user_can_use_asset(
+        asset, current_user, allowed_owner_tenant_id=allowed_owner_tenant_id,
+    ):
         # Don't reveal whether the asset exists — same response as not found.
         raise HTTPException(status_code=404, detail="Background not found.")
     if not _background_asset_is_available(asset):
@@ -11613,9 +11628,17 @@ async def generate_with_segments(
     variation_source_r2_key = None
     variation_parent_id = None
     if background_id:
+        _campaign_asset_tenant = None
+        if job_row is not None and can_review_campaign_job(db, job_row, current_user):
+            # The grant was already checked above. Carry the campaign tenant
+            # into asset resolution so a reviewer can render with a background
+            # owned by that campaign, including one uploaded on its creative
+            # endpoint. Unrelated tenant assets stay hidden.
+            _campaign_asset_tenant = job_row.tenant_id
         bg_path, bg_r2_key, variation_source_path, variation_source_r2_key, variation_parent_id = (
             _resolve_library_background(
                 background_id, background_mode, current_user, db, job_dir, job_id,
+                allowed_owner_tenant_id=_campaign_asset_tenant,
             )
         )
     elif background_file and background_file.filename:

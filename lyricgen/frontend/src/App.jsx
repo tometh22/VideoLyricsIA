@@ -5634,6 +5634,42 @@ export default function App() {
     }
   }, [currentReview, liveReviewSegments, bgSelectMode, backgroundId, user?.role]);
 
+  // El guard de revisión rápida del editor tiene que coincidir con el
+  // review_scope que /edit va a aplicar: un cambio de tipografía, metadata
+  // o fondo no re-decide la letra, y un pedido de cambio sólo frena si
+  // falta letra cantada.
+  const resolveLyricReviewScope = useCallback((segments) => {
+    const r = currentReview;
+    if (!r || (!r.editMode && !r.editingJobId)) return "full";
+    if (!r.baseline) return "full";
+    try {
+      const submission = resolveEditSubmission({
+        baseline: r.baseline,
+        current: buildEditCurrent(r, {
+          editedSegments: segments || liveReviewSegments || r.segments || [],
+          bgSelectMode,
+          backgroundId,
+          backgroundFile,
+          animateImage,
+        }),
+        jobStatus: r.jobStatus,
+        scenePlan: r.scenePlan,
+        forceLyricsRerender: !!r.changeRequestContext,
+        allowApprovedBackground: user?.role === "admin",
+      });
+      if (submission?.editType !== "lyrics") return "none";
+      return r.changeRequestContext ? "missing_only" : "full";
+    } catch {
+      return "full";
+    }
+  }, [
+    currentReview, liveReviewSegments, bgSelectMode, backgroundId,
+    backgroundFile, animateImage, user?.role,
+  ]);
+  const lyricReviewScope = resolveLyricReviewScope(
+    liveReviewSegments || currentReview?.segments || [],
+  );
+
   // Resume banner shown on /new and /review when sessionStorage has a
   // pending batch from a prior visit. Lets the operator restore their
   // approved-jobs + current-review (segments included) or drop the
@@ -6430,6 +6466,8 @@ export default function App() {
             onPollRetranscription={currentReview.campaignId && !currentReview.editMode ? handlePollRetranscription : null}
             languageProbe={currentReview.languageProbe || currentReview.transcriptionQuality?.language_probe || null}
             onApprove={handleApproveLyrics}
+            lyricReviewScope={lyricReviewScope}
+            resolveLyricReviewScope={resolveLyricReviewScope}
             submitLabel={(currentReview.editMode || currentReview.editingJobId || currentReview.changeRequestContext) ? "Aprobar cambios y generar video" : (currentReview.campaignId ? "Aprobar letra y timing" : null)}
             onRegisterSafeExit={currentReview.campaignId
               ? registerCampaignReviewSafeExit
