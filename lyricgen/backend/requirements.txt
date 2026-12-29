@@ -46,9 +46,10 @@ requests>=2.28.0,<3.0.0
 # Entre las dos son ~200 MB de imagen que se construían y deployaban en cada
 # push sin que ningún camino de código las tocara.
 # Exacta a propósito: la serie 4 terminó en 4.57.6 (afectada por CVE-2026-80047) y
-# las correcciones sólo existen en la 5.x. Validada el 1-oct-2026: emisiones CTC
-# idénticas bit a bit a las de 4.57.6 sobre el modelo real y ruta LoRA/peft intacta.
-transformers==5.18.0
+# las correcciones sólo existen en la 5.x. 5.18.0 quedó afectada por
+# CVE-2026-145808 (bypass de force_model en `transformers serve`); el arreglo
+# está en 5.25.0. Se pinea 5.27.1, el último parche de esa serie al 29-dic-2026.
+transformers==5.27.1
 safetensors>=0.8.0,<1.0.0
 # Optional LoRA-v1 runtime.  It is imported lazily and remains inert unless
 # an attested adapter is mounted and LORA_V1_FAMILY_ENABLED=1.

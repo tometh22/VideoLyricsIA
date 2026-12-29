@@ -28,7 +28,7 @@ manifiestos.
 
 - Ninguno.
 
-## Python (138 paquetes)
+## Python (140 paquetes)
 
 | Paquete | Versión | Licencia |
 |---|---|---|
@@ -81,6 +81,7 @@ manifiestos.
 | jiter | 0.19.0 | MIT |
 | jmespath | 1.1.0 | MIT License |
 | joblib | 1.6.0 | BSD-3-Clause |
+| kernels | 0.19.3 | Apache-2.0 |
 | lazy-loader | 0.6 | BSD-3-Clause |
 | librosa | 0.10.2 | ISC License (ISCL) |
 | limits | 5.8.0 | MIT |
@@ -154,10 +155,11 @@ manifiestos.
 | threadpoolctl | 3.8.0 | BSD-3-Clause |
 | tiktoken | 0.14.0 | MIT License Copyright (c) 2022 OpenAI, Shantanu Jain Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associate |
 | tokenizers | 0.23.3 | Apache Software License |
+| tomlkit | 0.15.3 | MIT |
 | torch | 2.13.0 | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT |
 | torchaudio | 2.11.1 | BSD License |
 | tqdm | 4.70.1 | MPL-2.0 AND MIT |
-| transformers | 5.18.0 | Apache 2.0 License |
+| transformers | 5.27.1 | Apache 2.0 License |
 | triton | 3.9.0 | MIT |
 | truststore | 0.10.5 | MIT |
 | typer | 0.29.3 | MIT |
