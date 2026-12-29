@@ -28,6 +28,7 @@ import delivery_freshness
 from auth import get_current_user, has_scenes_access
 from database import AuditLog, BackgroundAsset, BatchCampaign, BatchCampaignItem, Delivery, DeliveryChangeRequest, EditorDocument, Job, get_db, scoped_deliveries_db
 from batch_campaigns import _campaign_or_404, _require_manager, _require_scope, _aware
+from campaign_review_access import can_assign_campaign_delivery
 from campaign_models import VEO_LITE, effective_veo_assignment, veo_models
 
 router = APIRouter(prefix="/batch/campaigns", tags=["campaign-creative"])
@@ -242,7 +243,8 @@ def _campaign(db, campaign_id, user, write=False):
     _require_scope(user)
     campaign = _campaign_or_404(db, campaign_id, user)
     if write:
-        _require_manager(campaign, user)
+        if not can_assign_campaign_delivery(db, campaign, user):
+            _require_manager(campaign, user)
         campaign = db.query(BatchCampaign).filter_by(id=campaign_id).populate_existing().with_for_update().one()
     if campaign.kind != "lyric_video":
         fail("Esta configuración corresponde a campañas de lyrics")
@@ -591,12 +593,19 @@ def save_individual(campaign_id: str, item_id: str, body: IndividualRequest,
             fail("Otra persona está revisando esta canción", 409)
         before = copy.deepcopy(item.render_overrides or {})
         assignment = before.get(ASSIGNMENT) or {}
-        if assignment.get("revision", 0) != body.revision:
-            fail("La configuración individual cambió; reabrí el editor", 409)
+        current_revision = int(assignment.get("revision", 0) or 0)
+        if current_revision != body.revision:
+            raise HTTPException(409, detail={
+                "code": "creative_revision_conflict",
+                "message": "La configuración individual cambió; reabrí el editor",
+                "current_revision": current_revision,
+            })
         patch = normalize_settings(body.settings)
         effective = effective_settings(campaign, {**before, **patch})
+        prior_requirement = assignment.get("requirement")
+        kept_requirement = prior_requirement if prior_requirement in {"veo", "photo_effect"} else "creative"
         group = Group(id=assignment.get("group_id", "individual"), name=assignment.get("group_name", "Individual"),
-                      weight=100, requirement=assignment.get("requirement", "creative"), model=assignment.get("model", ""))
+                      weight=100, requirement=kept_requirement, model=assignment.get("model", ""))
         validate_combination(db, campaign, effective, group, current_user)
         # Idempotent autosave/approval retry; an unchanged choice isn't an exception.
         if all(effective.get(k) == effective_settings(campaign, before).get(k) for k in patch):
@@ -606,8 +615,14 @@ def save_individual(campaign_id: str, item_id: str, body: IndividualRequest,
             return {"revision": body.revision, "unchanged": True}
         plan = _plan(campaign)
         plan["revision"] += 1
-        assignment = {**assignment, "group_id": group.id, "group_name": group.name,
-                      "requirement": group.requirement, "model": group.model, "revision": plan["revision"], "pinned": True}
+        from delivery_plan import assignment_type
+        next_assignment = {**assignment, "group_id": group.id, "group_name": group.name,
+                           "requirement": kept_requirement, "model": group.model, "revision": plan["revision"]}
+        # Visual edits must not pin a song that still has no Veo / Foto + efecto
+        # assignment: delivery-plan distribution skips pinned rows, and /generate
+        # then rejects them until someone reassigns each song by hand.
+        next_assignment["pinned"] = assignment_type(effective, next_assignment) in {"veo", "photo_effect"}
+        assignment = next_assignment
         item.render_overrides = {**before, **patch, ASSIGNMENT: assignment}
         campaign.default_render_params = {**(campaign.default_render_params or {}), KEY: plan}
         _log(db, campaign, "individual", current_user["id"], {"item_id": item.id, "before": before,

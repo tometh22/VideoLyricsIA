@@ -2186,7 +2186,7 @@ export default function App() {
     && creativeReviewRef.current?.transcribeJobId === review?.transcribeJobId
   ), []);
   const campaignCreativeSave = useCampaignCreativeSave({
-    identity: currentReview?.campaignCreativeRevision != null && currentReview?.campaignId
+    identity: currentReview?.campaignId && currentReview?.campaignItemId
       ? `${currentReview.campaignId}/${currentReview.campaignItemId}` : null,
     revision: currentReview?.campaignCreativeRevision,
     settings: reviewCreativeSettings(currentReview || {}, {
@@ -2210,11 +2210,21 @@ export default function App() {
           setBackgroundId(asset.id); setBgSelectMode("library"); setBackgroundFile(null);
         }
       }
-      const response = await authFetch(`${API}/batch/campaigns/${review.campaignId}/creative/items/${review.campaignItemId}`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision, settings: visual }),
+      const postCreative = (nextRevision) => authFetch(`${API}/batch/campaigns/${review.campaignId}/creative/items/${review.campaignItemId}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision: nextRevision, settings: visual }),
       });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "No se pudieron guardar los ajustes de la canción");
+      let response = await postCreative(revision);
+      let result = await response.json().catch(() => ({}));
+      const conflictRevision = result?.detail && typeof result.detail === "object"
+        ? result.detail.current_revision : null;
+      if (response.status === 409 && Number.isInteger(conflictRevision) && conflictRevision !== revision) {
+        response = await postCreative(conflictRevision);
+        result = await response.json().catch(() => ({}));
+      }
+      if (!response.ok) {
+        const detail = result.detail;
+        throw new Error(typeof detail === "string" ? detail : (detail?.message || "No se pudieron guardar los ajustes de la canción"));
+      }
       setCurrentReview(previous => previous?.transcribeJobId === review.transcribeJobId
         ? { ...previous, campaignCreativeRevision: result.revision } : previous);
       return result;

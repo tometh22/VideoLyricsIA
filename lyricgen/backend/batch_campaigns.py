@@ -177,8 +177,16 @@ def _scope_enabled(user: dict) -> bool:
 
 
 def _require_scope(user: dict) -> None:
-    if not _scope_enabled(user):
-        raise HTTPException(status_code=404, detail="Batch campaigns are not enabled.")
+    if _scope_enabled(user):
+        return
+    # A cross-tenant reviewer grant is enough to open the granted campaign
+    # even when the reviewer's own tenant is outside BATCH_CAMPAIGN_SCOPES.
+    if feature_enabled() and user.get("id"):
+        from database import SessionLocal
+        with SessionLocal() as scope_db:
+            if granted_campaign_ids(scope_db, user["id"]):
+                return
+    raise HTTPException(status_code=404, detail="Batch campaigns are not enabled.")
 
 
 def _campaign_or_404(db: Session, campaign_id: str, user: dict) -> BatchCampaign:

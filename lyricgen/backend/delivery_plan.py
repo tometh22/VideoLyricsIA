@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session, load_only
 
 from auth import get_current_user
 from batch_campaigns import _aware, _campaign_or_404, _require_manager, _require_scope
+from campaign_review_access import can_assign_campaign_delivery
 from campaign_creative import (
     ASSIGNMENT, KEY, Group, _plan, effective_settings,
     validate_combination,
@@ -149,8 +150,8 @@ def _authorize(db, user, campaign_id, portal_id, write=False):
     campaign = _campaign_or_404(db, campaign_id, user)
     if campaign.kind != "lyric_video":
         raise HTTPException(422, "Los Art Tracks tienen un conteo separado")
-    if write:
-        _require_manager(campaign, user)
+    if write and not can_assign_campaign_delivery(db, campaign, user):
+        raise HTTPException(403, "Sólo el responsable de la campaña, un administrador o un revisor asignado puede cambiar el plan.")
     return campaign
 
 
@@ -333,7 +334,7 @@ def collect(db, ddb, user, campaign_id=None, portal_id=None, period="", peer=Non
                 if not _campaign_period(c):
                     unmapped.append({"id": c.id, "name": c.name, "reason": "period"})
                 continue
-            writable = source == "local" and (user.get("role") == "admin" or c.created_by == user.get("id"))
+            writable = source == "local" and can_assign_campaign_delivery(session, c, user)
             pending_count, ready_count = 0, 0
             signatures.append((source, c.id, c.status, c.destination_portal, c.default_render_params))
             generated_item_ids = set()
@@ -403,8 +404,8 @@ def collect(db, ddb, user, campaign_id=None, portal_id=None, period="", peer=Non
         blockers.append(f"Hay {fixed['unknown']} fondos sin evidencia o asignación verificable fuera de las canciones disponibles. Revisalos antes de equilibrar.")
     if not candidates:
         blockers.append("No hay canciones pendientes disponibles para repartir.")
-    if campaign and not (user.get("role") == "admin" or campaign.created_by == user.get("id")):
-        blockers.append("Sólo el responsable de la campaña puede guardar el reparto.")
+    if campaign and not can_assign_campaign_delivery(db, campaign, user):
+        blockers.append("Sólo el responsable de la campaña, un administrador o un revisor asignado puede guardar el reparto.")
     proposal = balance(fixed, len(candidates))
     projected = buckets["delivered"] + buckets["generated"] + buckets["in_progress"] + buckets["pending"]
     scope = f"campaign:{campaign_id}" if campaign else f"portal:{portal_id}"
@@ -417,7 +418,8 @@ def collect(db, ddb, user, campaign_id=None, portal_id=None, period="", peer=Non
               "projected": {k: projected[k] for k in TYPES}, "suggestion": proposal,
               "excluded_art_tracks": excluded_art, "warnings": warnings, "blockers": blockers,
               "unmapped_campaigns": unmapped, "campaigns": campaign_summaries, "items": rows + video_rows, "issues": issues,
-              "can_manage": bool(user.get("role") == "admin" or (campaign and campaign.created_by == user.get("id"))),
+              "can_manage": bool(campaign and can_assign_campaign_delivery(db, campaign, user)) if campaign else user.get("role") == "admin",
+              "can_associate_account": bool(user.get("role") == "admin" or (campaign and campaign.created_by == user.get("id"))),
               "can_view_accounts": user.get("role") == "admin",
               "fingerprint": digest([scope, period, sorted(signatures, key=digest), sorted(rows, key=lambda r: r["item_id"]), proposal]),
               "date_basis": "Primera publicación registrada; pendientes por período asignado a la campaña."}
@@ -514,7 +516,8 @@ def apply(body: ApplyRequest, current_user=Depends(get_current_user),
         raise HTTPException(409, "Cambió el saldo o una canción. Revisá una nueva propuesta.")
     try:
         for c in campaigns:
-            _require_manager(c, current_user)
+            if not can_assign_campaign_delivery(db, c, current_user):
+                raise HTTPException(403, "Sólo el responsable de la campaña, un administrador o un revisor asignado puede cambiar el plan.")
             plan = copy.deepcopy(_plan(c))
             plan["revision"] += 1
             before, changes = copy.deepcopy(_plan(c)), []
@@ -557,6 +560,7 @@ class Association(BaseModel):
 @router.put("/campaigns/{campaign_id}/account")
 def associate(campaign_id: str, body: Association, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     campaign = _authorize(db, current_user, campaign_id, None, True)
+    _require_manager(campaign, current_user)
     campaign = db.query(BatchCampaign).filter_by(id=campaign.id).populate_existing().with_for_update().one()
     if campaign.destination_portal and campaign.destination_portal != body.portal_id:
         raise HTTPException(409, "La campaña ya tiene otra cuenta asociada")

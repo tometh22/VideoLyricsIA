@@ -80,4 +80,14 @@ describe("bulk prompt editing", () => {
     rerender(<BulkActionBar songs={songs} kind="lyric_video" canManage={false} canEditPrompts onAction={action} />);
     expect(screen.queryByRole("button", { name: /Editar prompts/ })).not.toBeInTheDocument();
   });
+
+  it("lets a campaign reviewer approve selected videos without manager rights", () => {
+    const songs = [{ id: "qc", stage: "qc", current_status: "pending_review", current_job_id: "j1", has_video: true }];
+    const action = vi.fn();
+    const { rerender } = render(<BulkActionBar songs={songs} kind="lyric_video" canManage={false} canReview={false} onAction={action} />);
+    expect(screen.queryByRole("button", { name: /Aprobar/ })).not.toBeInTheDocument();
+    rerender(<BulkActionBar songs={songs} kind="lyric_video" canManage={false} canReview onAction={action} />);
+    fireEvent.click(screen.getByRole("button", { name: "Aprobar 1 video" }));
+    expect(action).toHaveBeenCalledWith("approve", songs);
+  });
 });

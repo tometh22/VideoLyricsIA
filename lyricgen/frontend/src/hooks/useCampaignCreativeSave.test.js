@@ -48,4 +48,13 @@ describe("campaign creative autosave", () => {
     await act(async () => result.current.save());
     expect(onSave).toHaveBeenLastCalledWith({ font: "new" }, 10, null);
   });
+
+  it("adopts a newer server revision for the same song instead of retrying a stale CAS", async () => {
+    const onSave = vi.fn().mockResolvedValue({ revision: 8 });
+    const props = config(onSave);
+    const { result, rerender } = renderHook(p => useCampaignCreativeSave(p), { initialProps: props });
+    rerender({ ...props, revision: 7, settings: { font: "poppins-bold" } });
+    await act(async () => result.current.save());
+    expect(onSave).toHaveBeenCalledWith({ font: "poppins-bold" }, 7, null);
+  });
 });

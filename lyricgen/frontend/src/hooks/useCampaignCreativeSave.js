@@ -9,6 +9,10 @@ export default function useCampaignCreativeSave({ identity, revision, settings, 
   latest.current = { identity, revision, settings, file, onSave, signature };
   if (session.current?.identity !== identity) {
     session.current = { identity, revision, saved: signature, flight: null };
+  } else if (Number.isInteger(revision) && Number.isInteger(session.current.revision) && revision > session.current.revision) {
+    // A newer server revision arrived for the same song (reload, another save,
+    // or a 409 recovery). Keep the in-flight signature, but never send a stale CAS.
+    session.current.revision = revision;
   }
   const save = useCallback(async () => {
     const current = session.current;

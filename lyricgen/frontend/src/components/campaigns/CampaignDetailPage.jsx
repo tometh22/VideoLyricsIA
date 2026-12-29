@@ -154,6 +154,7 @@ export default function CampaignDetailPage({ id }) {
   const report = useCampaignResource(`${prefix}report:${fullReport ? "full" : reportJob}`, ({ signal }) => campaignRequest(`${base}/creative/report${fullReport ? "?history_limit=50" : `?job_id=${encodeURIComponent(reportJob)}&history_limit=0`}`, { signal }), { enabled: fullReport || Boolean(reportJob), staleMs: 30000, pollMs: 0 });
 
   const canManage = Boolean(pipe.data?.can_manage);
+  const canReview = Boolean(pipe.data?.can_review || canManage);
   // Art-track campaigns delivered as files have no portal to send to.
   const portalSends = campaign?.destination_portal !== FILES_DESTINATION;
   const counts = pipe.data?.counts || {};
@@ -490,7 +491,7 @@ export default function CampaignDetailPage({ id }) {
               : view === "all" && canManage && lyric ? <Button size="sm" variant="primary" onClick={() => updateParams({ view: "config", section: "upload" }, { push: true })}>Subir audios</Button> : null} />} />
       </section>}
 
-    {view !== "config" && view !== "changes" && view !== "priority" && <BulkActionBar songs={selectedVisible} kind={kind} canManage={canManage} canEditPrompts={Boolean(pipe.data?.features?.bulk_prompts || creative.data?.features?.bulk_prompts)} portalSends={portalSends} hiddenCount={hiddenSelected} onClear={() => setSelected(new Set())} onAction={onBulk} />}
+    {view !== "config" && view !== "changes" && view !== "priority" && <BulkActionBar songs={selectedVisible} kind={kind} canManage={canManage} canReview={canReview} canEditPrompts={Boolean(pipe.data?.features?.bulk_prompts || creative.data?.features?.bulk_prompts)} portalSends={portalSends} hiddenCount={hiddenSelected} onClear={() => setSelected(new Set())} onAction={onBulk} />}
 
     {drawerSong && <SongDrawer song={drawerSong} kind={kind} campaignId={id} canManage={canManage} portalSends={portalSends}
       reviewerEnabled={campaign?.reviewer_campaign_status?.enabled === true}
