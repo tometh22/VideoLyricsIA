@@ -121,8 +121,8 @@ def build_authorization_url(user_id: int) -> str:
         )
     if not _redirect_uri():
         raise YoutubeOAuthError(
-            "YOUTUBE_OAUTH_REDIRECT_URI no configurada en Railway (ej: "
-            "https://api-staging-9b82.up.railway.app/youtube/callback)."
+            "YOUTUBE_OAUTH_REDIRECT_URI no configurada (ej: "
+            "https://api-staging.genly.pro/youtube/callback)."
         )
     params = {
         "client_id": _client_id(),

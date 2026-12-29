@@ -552,6 +552,74 @@ def _attested_asr_context(
     return context
 
 
+def _refreshed_coverage_metrics(snapshot, *, stem_path=None,
+                                audio_duration=None) -> dict:
+    """Measure coverage again, or mark it unevaluated. Never copies the four
+    coverage numbers forward from a previous analysis."""
+    previous = dict((snapshot.get("quality") or {}).get("metrics") or {})
+    from quality_rollout import detector_enabled
+    if not detector_enabled("A-EVIDENCE"):
+        return previous
+    try:
+        asr_context = _attested_asr_context(
+            snapshot.get("segments") or [], snapshot.get("machine_evidence"),
+        )
+        from quality_gate_evidence import fresh_coverage_metrics
+        return fresh_coverage_metrics(
+            snapshot.get("segments") or [],
+            words=asr_context.get("_asr_words"),
+            independent_words=asr_context.get("_independent_asr_words"),
+            stem_path=stem_path, audio_duration=audio_duration,
+            previous=previous, live_hint=bool(previous.get("is_live")),
+        )
+    except Exception:
+        logger.warning("[QUALITY-GATE] coverage refresh abstained")
+        from quality_gate_evidence import COVERAGE_FIELDS
+        metrics = {
+            key: value for key, value in previous.items()
+            if key not in COVERAGE_FIELDS
+        }
+        metrics["evidence_status"] = "error"
+        metrics["evidence_reason"] = "coverage_measurement_failed"
+        metrics["voiced_gaps_measured"] = False
+        return metrics
+
+
+def _attach_quality_job_gate(quality: dict, snapshot: dict, job_id: str) -> None:
+    """Stamp the shadow v1 document. Leaves ``decision`` unchanged."""
+    try:
+        from language_review import reference_text_of
+        from quality_gate_a import (
+            asset_hash_of, build_gate_a, calibration_status_of, identity_for,
+        )
+        asr_context = _attested_asr_context(
+            snapshot.get("segments") or [], snapshot.get("machine_evidence"),
+        )
+        reference = reference_text_of(quality) or reference_text_of(
+            snapshot.get("quality") or {},
+        )
+        identity = identity_for(
+            job_id=job_id,
+            asset_hash=asset_hash_of(str(snapshot.get("audio_sha256") or "")),
+            calibration=calibration_status_of(quality),
+        )
+        quality["quality_gate"] = build_gate_a(
+            identity=identity,
+            segments=snapshot.get("segments") or [],
+            reference_text=reference,
+            asr_words=asr_context.get("_asr_words") or [],
+            metrics=quality.get("metrics") or {},
+            evidence_evaluation=quality.get("evidence_evaluation") or {},
+            retry_stats=quality.get("retry") or {},
+            detectors=(
+                "A-EVIDENCE", "A-WINDOWS", "A-WT", "A-VOC", "A-REP",
+                "A-REF", "A-ALERTS",
+            ),
+        )
+    except Exception:
+        logger.warning("[QUALITY-GATE] shadow attach abstained job=%s", job_id)
+
+
 def _queue_wait_seconds() -> float | None:
     try:
         from rq import get_current_job
@@ -741,11 +809,15 @@ def _persist_if_current(job_id: str, expected_revision: int,
             quality["acknowledgement"] = ack
         row.transcription_quality = quality
         row.active_quality_attempt_id = None
-        from quality_shadow import record_shadow_decision
+        from quality_shadow import record_quality_gate, record_shadow_decision
         record_shadow_decision(
             db, row, quality, previous_quality=previous,
             evaluation_stage="terminal",
         )
+        try:
+            record_quality_gate(db, row, quality.get("quality_gate") or {})
+        except Exception:
+            logger.warning("[QUALITY-GATE] ledger abstained job=%s", job_id)
         db.commit()
         return True
     finally:
@@ -1364,7 +1436,7 @@ def run_transcription_quality_job(job_id: str, *, expected_revision: int,
         return {"status": "discarded", "reason": "no_unsafe_windows"}
     if not snapshot.get("input_r2_key"):
         failed = evaluate(
-            snapshot["segments"], quality_before.get("metrics") or {},
+            snapshot["segments"], _refreshed_coverage_metrics(snapshot),
             unsafe_windows=windows,
             is_live=bool((quality_before.get("metrics") or {}).get("is_live")),
             retry_stats={
@@ -1373,6 +1445,7 @@ def run_transcription_quality_job(job_id: str, *, expected_revision: int,
                 "queue": "transcription_quality", "mutated_segments": False,
             },
         )
+        _attach_quality_job_gate(failed, snapshot, job_id)
         failed["analysis_status"] = "failed"
         failed["analysis_pending"] = False
         _persist_if_current(
@@ -1569,7 +1642,10 @@ def run_transcription_quality_job(job_id: str, *, expected_revision: int,
             diagnostic = {
                 "windows": _sanitize_analytical_evidence(evidence_windows),
             }
-            metrics = dict(quality_before.get("metrics") or {})
+            metrics = _refreshed_coverage_metrics(
+                snapshot, stem_path=stem_path,
+                audio_duration=float(audio_duration) if audio_duration else None,
+            )
             hybrid_diagnostics = [
                 item for item in retry_stats.get(
                     "structural_hybrid_diagnostics",
@@ -1664,6 +1740,12 @@ def run_transcription_quality_job(job_id: str, *, expected_revision: int,
             retry_stats["resolved_window_ids"] = [
                 item.get("id") for item in resolved_windows if item.get("id")
             ]
+            from quality_gate_schema import resolution_rate as _resolution_rate
+            parents = int(retry_stats.get("parent_windows_total") or 0)
+            retry_stats["consensus_resolution_rate"] = retry_stats.get("resolution_rate")
+            retry_stats["resolution_rate"] = _resolution_rate(
+                int(retry_stats.get("windows_resolved") or 0), parents,
+            )
             resolved_reasons: dict[str, int] = {}
             for item in resolved_windows:
                 for reason in item.get("reasons") or [item.get("reason")]:
@@ -1680,6 +1762,7 @@ def run_transcription_quality_job(job_id: str, *, expected_revision: int,
                 resolved_reason_counts=resolved_reasons,
                 require_independent=calibration_identity()["calibrated"],
             )
+            _attach_quality_job_gate(quality, snapshot, job_id)
             quality["analysis_windows"] = _sanitize_analytical_evidence(analyses)
             quality["timing_source"] = quality_before.get("timing_source", "unknown")
             quality = _attach_structural_t4_shadow(
@@ -1767,7 +1850,7 @@ def transcription_quality_failure_callback(job, connection, type_, value, traceb
         from transcription_quality import evaluate
 
         failed = evaluate(
-            snapshot["segments"], snapshot["quality"].get("metrics") or {},
+            snapshot["segments"], _refreshed_coverage_metrics(snapshot),
             unsafe_windows=snapshot["quality"].get("unsafe_windows") or [],
             is_live=bool(
                 (snapshot["quality"].get("metrics") or {}).get("is_live")
@@ -1781,6 +1864,7 @@ def transcription_quality_failure_callback(job, connection, type_, value, traceb
                 "queue": "transcription_quality", "mutated_segments": False,
             },
         )
+        _attach_quality_job_gate(failed, snapshot, job_id)
         failed["analysis_status"] = "failed"
         failed["analysis_pending"] = False
         _persist_if_current(

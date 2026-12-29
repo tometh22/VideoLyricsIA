@@ -536,13 +536,31 @@ def delivery_qc_visual_fingerprint(job: Any) -> str:
     })
 
 
+# Observaciones del quality gate. No cambian el video ni la letra, y no
+# deben invalidar un preflight ya firmado (un scan en shadow o un override
+# escrito al publicar).
+_QC_OBSERVATION_KEYS = (
+    "background_sensitivity_cache",
+    "quality_gate_background",
+    "quality_gate_overrides",
+)
+
+
+def _quality_for_qc_fingerprint(quality: Any) -> Any:
+    if not isinstance(quality, dict):
+        return quality
+    if not any(key in quality for key in _QC_OBSERVATION_KEYS):
+        return quality
+    return {key: value for key, value in quality.items() if key not in _QC_OBSERVATION_KEYS}
+
+
 def delivery_qc_source_fingerprint(job: Any) -> str:
     return _stable_fingerprint({
         "visual": delivery_qc_visual_fingerprint(job),
         "audio_revision": getattr(job, "audio_revision", 0),
         "audio_sha256": getattr(job, "input_audio_sha256", None),
         "spec": getattr(job, "umg_spec", None),
-        "quality": getattr(job, "transcription_quality", None),
+        "quality": _quality_for_qc_fingerprint(getattr(job, "transcription_quality", None)),
         "filename": getattr(job, "filename", None),
         "workload_class": getattr(job, "workload_class", "interactive"),
         "mode": effective_delivery_qc_mode(),
@@ -586,6 +604,20 @@ def delivery_gates_off() -> bool:
 
 
 def delivery_readiness_gate(job: Any, report: Mapping[str, Any] | None, *, for_umg_delivery: bool = False) -> dict[str, Any]:
+    """QC readiness plus a read-only official-lyrics / background preview.
+
+    The preview does not change ``blocked``. Publishers call
+    ``quality_gate_lyrics.enforce_publication`` so a QC override cannot skip
+    an unresolved official lyric. ``can_approve`` does go false when that
+    lyric block is on, so the change-request list can warn before the click.
+    """
+    from quality_gate_lyrics import attach_publication_preview
+    return attach_publication_preview(
+        job, _delivery_readiness_core(job, report, for_umg_delivery=for_umg_delivery),
+    )
+
+
+def _delivery_readiness_core(job: Any, report: Mapping[str, Any] | None, *, for_umg_delivery: bool = False) -> dict[str, Any]:
     gates_off = delivery_gates_off_reason()
     if gates_off:
         return {
@@ -829,6 +861,74 @@ def qc_input_identity(job, *, include_quality=True):
             effective_delivery_qc_mode())
 
 
+def _quality_gate_c_enabled() -> bool:
+    """Shadow Gate C. Off unless enabled, and QUALITY_GATE_C_KILL always wins."""
+    flags = {"1", "true", "yes", "on", "shadow"}
+    if os.environ.get("QUALITY_GATE_C_KILL", "").strip().lower() in flags:
+        return False
+    return os.environ.get("QUALITY_GATE_C_ENABLED", "").strip().lower() in flags
+
+
+def _attach_quality_gate_shadow(report: dict[str, Any], *, job: Any, video_path: str,
+                                segments: Sequence[Mapping[str, Any]]) -> None:
+    """Attach Gate C findings. Shadow mode cannot change approval or issues.
+
+    The scan only reads the encoded MP4 that Delivery QC was already given.
+    OCR stays unwired: this path never passes a callback and never calls Gemini.
+    """
+    if not _quality_gate_c_enabled():
+        return
+    preserved = {
+        key: deepcopy(report[key])
+        for key in ("approval", "decision", "issues", "checks", "summary", "check_summary", "status", "mode")
+        if key in report
+    }
+    try:
+        from quality_gate_c import run_gate_c
+        quality = getattr(job, "transcription_quality", None)
+        quality = quality if isinstance(quality, Mapping) else {}
+        windows = quality.get("unsafe_windows")
+        report["quality_gate"] = run_gate_c(
+            video_path=video_path,
+            segments=list(segments or []),
+            job_id=str(getattr(job, "job_id", "") or ""),
+            delivery_id=getattr(job, "delivery_id", None),
+            asset_hash=report.get("artifact_sha256"),
+            pipeline_version=str(quality.get("pipeline_release") or "unknown"),
+            renderer_version=str(quality.get("renderer_version") or "unknown"),
+            flagged_windows=list(windows) if isinstance(windows, list) else [],
+            ocr_callback=None,
+        )
+    except Exception as exc:
+        try:
+            from quality_gate_c import infrastructure_error_bundle
+            report["quality_gate"] = infrastructure_error_bundle(
+                exc,
+                job_id=str(getattr(job, "job_id", "") or ""),
+                asset_hash=report.get("artifact_sha256"),
+            )
+        except Exception:
+            report["quality_gate"] = {
+                "schema": "genly.quality_gate.v1",
+                "gate": "C",
+                "mode": "shadow",
+                "blocking": False,
+                "state": "ERROR",
+                "incremental_cost_usd": 0.0,
+                "items": [{
+                    "schema": "genly.quality_gate.v1",
+                    "gate": "C",
+                    "state": "ERROR",
+                    "reason_code": "infrastructure_error",
+                    "severity": "critical",
+                    "incremental_cost_usd": 0.0,
+                    "blocking": False,
+                }],
+            }
+    for key, value in preserved.items():
+        report[key] = value
+
+
 def run_delivery_qc_for_job(job_id: str, video_path: str, *, segments=None,
                             expected_input=None, expected_source_fingerprint=None,
                             mode_override=None, force=False,
@@ -885,6 +985,8 @@ def run_delivery_qc_for_job(job_id: str, video_path: str, *, segments=None,
                     snapshot, report,
                     for_umg_delivery=(mode_override == "enforce" or is_umg_delivery_job(snapshot)),
                 )
+            # Shadow only: findings ride on the report and cannot move the gate.
+            _attach_quality_gate_shadow(report, job=snapshot, video_path=video_path, segments=rows)
             job = db.query(Job).filter(Job.job_id == job_id).populate_existing().with_for_update().first()
             if job is None:
                 raise RuntimeError('delivery_qc_input_changed')

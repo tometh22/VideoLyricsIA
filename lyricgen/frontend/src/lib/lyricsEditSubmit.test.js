@@ -105,6 +105,19 @@ describe("translateBackendError", () => {
     expect(nested).toMatch(/La letra cambió/);
   });
 
+  it("shows the official-lyrics and background block with the backend detail", () => {
+    const lyrics = translateBackendError({
+      code: "official_lyrics_unresolved",
+      message: "Falta la frase «la misma mujer» cerca de 1:05.",
+    }, () => null);
+    const background = translateBackendError({
+      code: "sensitive_background_unresolved",
+      message: "El fondo muestra un arma.",
+    }, () => null);
+    expect(lyrics).toMatch(/1:05/);
+    expect(background).toMatch(/arma/);
+  });
+
   it("maps the 'no cached background' error to friendly Spanish copy", () => {
     const out = translateBackendError("No cached background available for job", () => null);
     expect(out).toMatch(/fondo cacheado/);
@@ -127,8 +140,8 @@ describe("translateBackendError", () => {
       { code: "reference_hypothesis_missing" },
       () => null,
     );
-    expect(out).toMatch(/referencia de audio válida/);
-    expect(out).toMatch(/revisión quedó guardada/);
+    expect(out).toMatch(/Revisá todas las líneas/);
+    expect(out).not.toMatch(/reparación técnica/);
   });
 
   it("retries only editor conflicts and exposes other campaign 409 errors", () => {
@@ -138,7 +151,8 @@ describe("translateBackendError", () => {
       () => null,
     );
     expect(missing.reason).toBe("http-409");
-    expect(missing.message).toMatch(/referencia de audio válida/);
+    expect(missing.message).toMatch(/Revisá todas las líneas/);
+    expect(missing.message).not.toMatch(/reparación técnica/);
 
     const revision = campaignApprovalFailure(
       { status: 409 },
@@ -147,6 +161,14 @@ describe("translateBackendError", () => {
     );
     expect(revision.reason).toBe("conflict");
     expect(revision.message).toBeNull();
+
+    const pending = campaignApprovalFailure(
+      { status: 409 },
+      { detail: { code: "lyric_review_pending", message: "Quedan 2 puntos", lyric_review: { items: [{ id: "m" }] } } },
+      () => null,
+    );
+    expect(pending.reason).toBe("lyric_review_pending");
+    expect(pending.lyricReview.items).toHaveLength(1);
   });
 });
 

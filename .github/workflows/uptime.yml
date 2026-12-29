@@ -1,13 +1,17 @@
 name: Uptime monitor
 
-# High-frequency external uptime check for prod. Runs on GitHub's infra so
-# it survives the Railway outages it's meant to catch. On 3 consecutive
-# /health failures it emails ALERT_EMAIL (via Resend) and the run goes red
+# High-frequency external uptime check for prod (OVH, via PRODUCTION_API_URL,
+# default https://api.genly.pro). Runs on GitHub's infra so it survives an
+# outage of the server it watches. On 3 consecutive /health/deploy failures
+# it emails ALERT_EMAIL (via Resend) and the run goes red
 # (GitHub then emails the repo owner as a backup channel).
 #
-# Why 5 min: GitHub Actions' minimum schedule interval. For sub-minute,
-# multi-region checks, also wire up BetterStack (see docs/STATUS_PAGE_SETUP.md)
-# — this workflow is the zero-setup baseline that needs no third-party account.
+# Why 5 min: GitHub Actions' minimum schedule interval, and the status page
+# treats a gap over 15 min as unobserved (status_page.MAX_OBSERVATION_GAP_S).
+# Slowing this cron would paint false grey bars. Theoretical cost once the
+# repo is private: 288 runs/day, each billed as 1 minute (~8,640 min/month).
+# For sub-minute, multi-region checks, also wire up BetterStack
+# (see docs/STATUS_PAGE_SETUP.md).
 
 on:
   schedule:

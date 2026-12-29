@@ -28,21 +28,37 @@ export function clampFontScale(fs) {
   return Math.max(FONT_SCALE_MIN, Math.min(FONT_SCALE_MAX, Number(fs) || 1));
 }
 
-// Per-font size normalization — mirrors ass_render._FONT_SIZE_NORM (keep in sync).
-// libass scales \fs by each family's internal vertical metrics, so the render
-// multiplies \fs by these to land every font on the same cap-height (Montserrat
-// reference). The preview MUST apply the same factor or non-Montserrat fonts
-// (e.g. Poppins, which renders ~14% smaller) preview at the wrong size.
-export const FONT_SIZE_NORM = {
-  montserrat: 1.0,
-  poppins: 1.159,
-  oswald: 0.962,
-  anton: 0.927,
-  jost: 0.911,
-  roboto: 0.85,
-  "bebas neue": 0.85,
-  outfit: 0.810,
+// Measured cap-height in px of an all-caps line at \fs110 (libass white-glyph
+// bbox). Mirrors ass_render._MEASURED_CAP_PX_AT_FS110. The size factor is
+// cap(Montserrat) / cap(font), rounded to 3 decimals the way Python round()
+// does — these are not hand-tuned multipliers. Secondary words pass their
+// own \fs (lead scale included) into measuredCapHeightPx.
+export const MEASURED_CAP_PX_AT_FS110 = {
+  montserrat: 51,
+  poppins: 44,
+  oswald: 53,
+  anton: 55,
+  jost: 56,
+  roboto: 60,
+  "bebas neue": 60,
+  outfit: 63,
 };
+
+const CAP_REFERENCE_PX = MEASURED_CAP_PX_AT_FS110.montserrat;
+
+function normFromMeasuredCap(capPx) {
+  if (!capPx || capPx === CAP_REFERENCE_PX) return 1;
+  return pyRound((CAP_REFERENCE_PX / capPx) * 1000) / 1000;
+}
+
+// Derived from the measured caps above. Kept as an object so the parity
+// fixture (shared/renderParity.json) can deep-equal it.
+export const FONT_SIZE_NORM = Object.fromEntries(
+  Object.entries(MEASURED_CAP_PX_AT_FS110).map(([family, capPx]) => [
+    family,
+    normFromMeasuredCap(capPx),
+  ]),
+);
 
 // Returns a family's render size factor. Robust to either a font CODE
 // ("poppins-bold", "bebas-neue") or a CSS family ("'Poppins', sans-serif") so
@@ -54,6 +70,23 @@ export function fontSizeFactor(font) {
     if (s.includes(fam)) return FONT_SIZE_NORM[fam];
   }
   return 1.0;
+}
+
+// Cap height in px for a measured family at `fontPx`. Pass the secondary
+// word's own size (base × lead scale), not the line tier. Unknown families
+// return null — they are not silently treated as Montserrat.
+export function measuredCapHeightPx(font, fontPx) {
+  const s = String(font || "").replace(/-/g, " ").toLowerCase();
+  let cap = null;
+  for (const fam of Object.keys(MEASURED_CAP_PX_AT_FS110)) {
+    if (s.includes(fam)) {
+      cap = MEASURED_CAP_PX_AT_FS110[fam];
+      break;
+    }
+  }
+  const px = Number(fontPx);
+  if (!cap || !Number.isFinite(px) || px <= 0) return null;
+  return px * (cap / 110);
 }
 
 // Python's round() is banker's rounding (half-to-even): round(52.5) = 52,

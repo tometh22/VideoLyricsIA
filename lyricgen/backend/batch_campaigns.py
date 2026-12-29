@@ -177,8 +177,23 @@ def _scope_enabled(user: dict) -> bool:
 
 
 def _require_scope(user: dict) -> None:
+    """Tenant feature gate. Creating a campaign stays behind this check."""
     if not _scope_enabled(user):
         raise HTTPException(status_code=404, detail="Batch campaigns are not enabled.")
+
+
+def _require_scope_or_grant(user: dict) -> None:
+    """A grant opens authorized campaigns, never campaign creation."""
+    if _scope_enabled(user):
+        return
+    # A cross-tenant reviewer grant is enough to open the granted campaign
+    # even when the reviewer's own tenant is outside BATCH_CAMPAIGN_SCOPES.
+    if feature_enabled() and user.get("id"):
+        from database import SessionLocal
+        with SessionLocal() as scope_db:
+            if granted_campaign_ids(scope_db, user["id"]):
+                return
+    raise HTTPException(status_code=404, detail="Batch campaigns are not enabled.")
 
 
 def _campaign_or_404(db: Session, campaign_id: str, user: dict) -> BatchCampaign:
@@ -568,7 +583,7 @@ def list_campaigns(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     query = db.query(BatchCampaign)
     if current_user.get("role") != "admin":
         query = query.filter(or_(
@@ -592,7 +607,7 @@ def get_campaign(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     return _summary(db, _campaign_or_404(db, campaign_id, current_user))
 
 
@@ -603,7 +618,7 @@ def patch_campaign(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     _require_manager(campaign, current_user)
     campaign = db.query(BatchCampaign).filter_by(id=campaign_id).populate_existing().with_for_update().one()
@@ -645,7 +660,7 @@ def list_campaign_items(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     _campaign_or_404(db, campaign_id, current_user)
     rows = _campaign_rows(db, campaign_id)
     from reviewer_campaign_product import campaign_payload
@@ -697,7 +712,7 @@ def patch_campaign_item(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     _require_manager(campaign, current_user)
     db.query(BatchCampaign).filter_by(id=campaign_id).with_for_update().one()
@@ -764,7 +779,7 @@ def restore_campaign_item(
 
 
 def _set_item_discard(db, campaign_id, item_id, user, reason):
-    _require_scope(user)
+    _require_scope_or_grant(user)
     campaign = _campaign_or_404(db, campaign_id, user)
     if user.get("role") != "admin" and campaign.tenant_id != user["tenant_id"]:
         raise HTTPException(status_code=403, detail="Reviewers cannot discard campaign items.")
@@ -822,7 +837,7 @@ def create_upload_session(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     _require_manager(campaign, current_user)
     # 48 bits, short enough to type but impractical to brute-force during
@@ -1178,7 +1193,7 @@ def claim_next_review(
     artist: str | None = None,
     reviewed_by: str | None = None,
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     if campaign.status != "active":
         raise HTTPException(status_code=409, detail="Campaign is not reviewable.")
@@ -1349,7 +1364,7 @@ def approve_campaign_lyrics(
     db: Session = Depends(get_db),
 ):
     """Bind one explicit song-level approval to the exact editor snapshot."""
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     job = db.query(Job).filter(
         Job.job_id == job_id,
@@ -1405,6 +1420,10 @@ def approve_campaign_lyrics(
             EditorDocument.job_id == job.job_id,
             EditorDocument.tenant_id == job.tenant_id,
         ).with_for_update().first()
+        recovered_reference = None
+        recovery_reason = "reference_recovery_machine_evidence_missing"
+        recovery_source = "editor_document.machine_evidence"
+        recovery_source_job_id = job.job_id
         if document_for_recovery is not None:
             from reference_hypothesis import recover_from_machine_evidence
             recovered_reference, recovery_reason = recover_from_machine_evidence(
@@ -1413,8 +1432,6 @@ def approve_campaign_lyrics(
                 audio_sha256=str(job.input_audio_sha256 or ""),
                 audio_revision=int(job.audio_revision or 0),
             )
-            recovery_source = "editor_document.machine_evidence"
-            recovery_source_job_id = job.job_id
             # Historical variants have no machine snapshot of their own. A
             # post-render human approval may reuse the parent's immutable
             # full-audio evidence only for the exact same tenant/audio/revision.
@@ -1449,31 +1466,67 @@ def approve_campaign_lyrics(
                     )
                     recovery_source = "parent_editor_document.machine_evidence"
                     recovery_source_job_id = parent.job_id
-            if recovered_reference is not None:
-                quality["reference_hypothesis"] = recovered_reference
-                quality.pop("reference_hypothesis_unavailable", None)
-                quality.pop("manual_full_review_required", None)
+        if recovered_reference is not None:
+            quality["reference_hypothesis"] = recovered_reference
+            quality.pop("reference_hypothesis_unavailable", None)
+            quality.pop("manual_full_review_required", None)
+            job.transcription_quality = quality
+            db.add(AuditLog(
+                user_id=current_user["id"],
+                action="batch.reference_hypothesis_recovered",
+                detail={
+                    "campaign_id": campaign.id,
+                    "job_id": job.job_id,
+                    "audio_revision": int(job.audio_revision or 0),
+                    "segments_revision": int(job.segments_revision or 0),
+                    "reference_sha256": recovered_reference["reference_sha256"],
+                    "source": recovery_source,
+                    "source_job_id": recovery_source_job_id,
+                },
+            ))
+        elif (
+            document_for_recovery is None
+            or document_for_recovery.machine_evidence is None
+        ):
+            # No immutable evidence to recover. Bind the same unavailable
+            # marker the transcription worker writes, to THIS sha/revision,
+            # and let the human review every line. Do not enqueue generation
+            # here: approval is about to attest the marker, and a late
+            # hypothesis must not replace a review already in this request.
+            from reference_hypothesis import autofill_unavailable_reference
+            quality, wrote = autofill_unavailable_reference(
+                quality,
+                audio_sha256=str(job.input_audio_sha256 or ""),
+                audio_revision=int(job.audio_revision or 0),
+            )
+            if wrote:
                 job.transcription_quality = quality
                 db.add(AuditLog(
                     user_id=current_user["id"],
-                    action="batch.reference_hypothesis_recovered",
+                    action="batch.reference_hypothesis_autofilled_unavailable",
                     detail={
                         "campaign_id": campaign.id,
                         "job_id": job.job_id,
+                        "audio_sha256": str(job.input_audio_sha256 or ""),
                         "audio_revision": int(job.audio_revision or 0),
                         "segments_revision": int(job.segments_revision or 0),
-                        "reference_sha256": recovered_reference["reference_sha256"],
-                        "source": recovery_source,
-                        "source_job_id": recovery_source_job_id,
+                        "reference_sha256": quality["reference_hypothesis"]["reference_sha256"],
+                        "manual_full_review_required": True,
+                        "source": "build_unavailable",
                     },
                 ))
             else:
-                # The existing fail-closed binding check below remains
-                # authoritative. Log the private reason for operator repair.
                 logger.warning(
-                    "Batch reference recovery refused job=%s reason=%s",
+                    "Batch reference autofill refused job=%s reason=%s",
                     job.job_id, recovery_reason,
                 )
+        else:
+            # Evidence exists but is not a recoverable full-audio hypothesis.
+            # Leave it fail-closed; do not paint over a bad snapshot.
+            logger.warning(
+                "Batch reference recovery refused job=%s reason=%s",
+                job.job_id, recovery_reason,
+            )
     # Server-side language/discrepancy gate (same contract as /approve and the
     # reload serializers). Recomputed from persisted segments + reference so an
     # old client cannot approve output that diverges from its own audio-derived
@@ -2062,7 +2115,7 @@ def review_queue(
     db: Session = Depends(get_db),
 ):
     """Operational queue for pre-background and post-render review."""
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     pairs = _review_queue_rows(db, campaign.id)
     job_ids = [job.job_id for _, job in pairs if job is not None]
@@ -2581,7 +2634,7 @@ def claim_next_stage_review(
             artist=artist,
             reviewed_by=reviewed_by,
         )
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     if campaign.status != "active":
         raise HTTPException(status_code=409, detail="Campaign is not reviewable.")
@@ -3003,24 +3056,28 @@ def enforce_render_capacity(db: Session, job: Job, *, correction: bool = False) 
         # campaign reached FINAL_REVIEW_LIMIT.
         Job.job_id != job.job_id,
     ).scalar() or 0
-    # The review backlog bounds new production. Existing-video corrections
-    # must remain possible even when that backlog is full: otherwise operators
-    # have to approve incorrect videos before they can repair delivered work.
+    # The review backlog and the simultaneous-render window bound new
+    # production. A spot correction of a video that already exists must stay
+    # possible when either is full: otherwise operators have to wait out a
+    # batch (or approve a bad cut) before they can repair delivered work.
     # Only server-side edit routes opt in, and only post-render states qualify.
-    # Human approval, campaign state and simultaneous-render gates still apply.
+    # Human approval and campaign state still apply.
     correcting_existing_video = correction and job.status in _POST_RENDER_REVIEW
     if final_review >= FINAL_REVIEW_LIMIT and not correcting_existing_video:
         raise HTTPException(
             status_code=429,
             detail={"code": "batch_final_review_full", "limit": FINAL_REVIEW_LIMIT},
         )
+    # In-flight repairs sit in "editing". They do not occupy a render-window
+    # slot, and approving another repair is not refused when the window of
+    # new generations is already full. First renders still count and still stop.
     active_render = db.query(func.count(Job.id)).filter(
         Job.tenant_id == campaign.tenant_id,
         Job.workload_class == "batch",
-        Job.status.in_(_ACTIVE_RENDER),
+        Job.status.in_(_ACTIVE_RENDER - {"editing"}),
         Job.job_id != job.job_id,
     ).scalar() or 0
-    if active_render >= RENDER_WINDOW:
+    if active_render >= RENDER_WINDOW and not correcting_existing_video:
         raise HTTPException(
             status_code=429,
             detail={"code": "batch_render_window_full", "limit": RENDER_WINDOW},
@@ -3061,7 +3118,7 @@ def retry_campaign_item(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     _require_manager(campaign, current_user)
     if campaign.status != "active":

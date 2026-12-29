@@ -5,7 +5,7 @@ import pytest
 from botocore.exceptions import ClientError, ReadTimeoutError
 
 import storage
-from delivery_snapshots import copy_snapshot
+from delivery_snapshots import copy_snapshot, discard_unpublished_copies
 
 
 def existing(etag="old", size=10):
@@ -38,6 +38,46 @@ def objects(monkeypatch):
     monkeypatch.setattr(storage, "object_identity", value.identity)
     monkeypatch.setattr(storage, "copy_object", value.copy)
     return value
+
+
+def test_discard_unpublished_copies_only_deletes_fresh_snapshot_keys(monkeypatch):
+    deleted = []
+    monkeypatch.setattr(storage, "delete_object", lambda key: deleted.append(key))
+    fresh = "t/j/thumbnail.jpg.published-" + ("ab" * 16)
+    discard_unpublished_copies([
+        "t/j/thumbnail.jpg",
+        "t/j/lyric_video.mp4",
+        "inputs/t/j/audio.wav",
+        "t/j/thumbnail.jpg.published-not-a-uuid",
+        "t/j/lyric_video.mp4.published-" + ("cd" * 16),
+        fresh,
+        fresh,
+    ])
+    assert deleted == [
+        "t/j/lyric_video.mp4.published-" + ("cd" * 16),
+        fresh,
+    ]
+
+
+def test_failed_snapshot_copy_deletes_only_the_new_keys(objects, monkeypatch):
+    deleted = []
+    monkeypatch.setattr(storage, "delete_object", lambda key: deleted.append(key))
+    objects.objects["t/j/thumbnail.jpg"] = existing("thumb", 4)
+
+    def mutate(source, target):
+        if source.endswith("thumbnail.jpg"):
+            objects.objects["t/j/lyric_video.mp4"] = existing("changed", 10)
+    objects.after_copy = mutate
+    with pytest.raises(RuntimeError, match="cambiaron"):
+        copy_snapshot("t", "j", ["video", "thumbnail", "umg_master"])
+    assert len(deleted) == 3
+    sources = {"t/j/lyric_video.mp4", "t/j/thumbnail.jpg", "t/j/umg_master.mov"}
+    assert sources.isdisjoint(deleted)
+    assert any(key.startswith("t/j/thumbnail.jpg.published-") for key in deleted)
+    assert all(key.startswith("t/j/") and ".published-" in key for key in deleted)
+    # The working files are still the ones the test seeded.
+    assert objects.objects["t/j/thumbnail.jpg"]["etag"] == "thumb"
+    assert objects.objects["t/j/lyric_video.mp4"]["etag"] == "changed"
 
 
 def test_all_sources_are_preflighted_before_any_copy_and_etag_is_not_checksum(objects):

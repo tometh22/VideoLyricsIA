@@ -200,6 +200,74 @@ def lyric_review_records(*, job_id: str, tenant_id: str | None, revision,
     return records
 
 
+def consolidate_alerts(records, *, limit: int = 5) -> dict:
+    """Top-N actionable rows for one song, with timestamp and evidence.
+
+    Persistence still stores every proposal. This is the operator-sized
+    slice: required items first, then earlier in the song. Nothing here
+    changes a lyric or a delivery.
+    """
+    rows = [row for row in (records or []) if isinstance(row, dict)]
+    try:
+        bound = max(1, min(20, int(limit)))
+    except (TypeError, ValueError):
+        bound = 5
+
+    def rank(row: dict):
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+        required = 0 if (row.get("required") or payload.get("required") or evidence.get("required")) else 1
+        severity = str(row.get("severity") or payload.get("severity") or "")
+        severity_rank = {"critical": 0, "review": 1, "warn": 2, "warning": 2, "info": 3}.get(severity, 4)
+        start = row.get("start_s")
+        if start is None and row.get("start_ms") is not None:
+            try:
+                start = float(row.get("start_ms")) / 1000.0
+            except (TypeError, ValueError):
+                start = None
+        try:
+            start_n = float(start) if start is not None else 10**9
+        except (TypeError, ValueError):
+            start_n = 10**9
+        return (required, severity_rank, start_n)
+
+    ranked = sorted(rows, key=rank)
+    alerts = []
+    for row in ranked[:bound]:
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+        start_s = row.get("start_s")
+        end_s = row.get("end_s")
+        if start_s is None and row.get("start_ms") is not None:
+            start_s = _f(row.get("start_ms"))
+            if start_s is not None:
+                start_s = round(start_s / 1000.0, 3)
+        if end_s is None and row.get("end_ms") is not None:
+            end_s = _f(row.get("end_ms"))
+            if end_s is not None:
+                end_s = round(end_s / 1000.0, 3)
+        alerts.append({
+            "kind": row.get("kind") or row.get("category"),
+            "reason": row.get("reason") or row.get("reason_code"),
+            "start_s": _f(start_s) if not isinstance(start_s, float) else start_s,
+            "end_s": _f(end_s) if not isinstance(end_s, float) else end_s,
+            "line_index": row.get("line_index"),
+            "evidence": evidence or {
+                "item_id": payload.get("item_id"),
+                "required": payload.get("required"),
+                "occurrence_count": payload.get("occurrence_count"),
+                "keys": payload.get("keys"),
+            },
+        })
+    return {
+        "schema": "genly.quality_gate.v1",
+        "limit": bound,
+        "alert_count": len(rows),
+        "alerts": alerts,
+        "suppressed_count": max(0, len(rows) - len(alerts)),
+    }
+
+
 def repetition_records(*, job_id: str, segments, proposals, gate_reason: str | None = None) -> list[dict]:
     """Una fila por propuesta de ``repetition_reconcile``. ``gate_reason``
     marca las que un gate externo no dejó aplicar (corrida en sombra): lo

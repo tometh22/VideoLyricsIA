@@ -8,7 +8,16 @@ audio and requires a human to verify every current editor line before render.
 from __future__ import annotations
 
 import hashlib
+import logging
+from copy import deepcopy
 from typing import Any
+
+logger = logging.getLogger(__name__)
+
+OUTCOME_ALREADY_BOUND = "already_bound"
+OUTCOME_COPIED = "copied"
+OUTCOME_UNAVAILABLE = "unavailable"
+OUTCOME_IDENTITY_MISSING = "audio_identity_missing"
 
 
 SCHEMA = "batch-reference-hypothesis-v1"
@@ -270,3 +279,253 @@ def validate_binding(
     if verification.get("memory_completion_prohibited") is not True:
         return False, "reference_memory_policy_missing"
     return True, "ok"
+
+
+def valid_audio_identity(audio_sha256: str, audio_revision: int) -> bool:
+    """True only for a content hash and a positive revision counter."""
+    if (
+        not isinstance(audio_sha256, str)
+        or len(audio_sha256) != 64
+        or any(character not in "0123456789abcdef" for character in audio_sha256)
+    ):
+        return False
+    try:
+        revision = int(audio_revision)
+    except (TypeError, ValueError):
+        return False
+    return revision >= 1
+
+
+def install_bound_reference(
+    quality: dict[str, Any] | None,
+    *,
+    audio_sha256: str,
+    audio_revision: int,
+    donor: Any = None,
+    source_version: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Guarantee one hypothesis bound to this exact audio SHA and revision.
+
+    A donor is copied only when it already validates for this SHA and
+    revision. A donor from another recording is ignored: its SHA and
+    revision are never rewritten to force a pass. When nothing binds, the
+    unavailable marker used by the transcription worker is written so review
+    can continue as a full manual pass. Calling this again is a no-op once
+    a hypothesis for this audio is in place.
+    """
+    quality = dict(quality or {})
+    if not valid_audio_identity(audio_sha256, audio_revision):
+        return quality, OUTCOME_IDENTITY_MISSING
+    revision = int(audio_revision)
+    current_ok, _current_reason = validate_binding(
+        quality.get("reference_hypothesis"),
+        audio_sha256=audio_sha256,
+        audio_revision=revision,
+    )
+    if current_ok:
+        return quality, OUTCOME_ALREADY_BOUND
+    donor_ok, _donor_reason = validate_binding(
+        donor,
+        audio_sha256=audio_sha256,
+        audio_revision=revision,
+    )
+    if donor_ok:
+        copied = deepcopy(donor)
+        quality["reference_hypothesis"] = copied
+        if copied.get("availability") == "unavailable":
+            quality["reference_hypothesis_unavailable"] = True
+            quality["manual_full_review_required"] = True
+        else:
+            quality.pop("reference_hypothesis_unavailable", None)
+            quality.pop("manual_full_review_required", None)
+        return quality, OUTCOME_COPIED
+    marker = build_unavailable(
+        audio_sha256=audio_sha256,
+        audio_revision=revision,
+        source_version=source_version or {"installed_by": "ensure_bound_reference"},
+    )
+    quality["reference_hypothesis"] = marker
+    quality["reference_hypothesis_unavailable"] = True
+    quality["manual_full_review_required"] = True
+    approval = quality.get("pre_background_approval")
+    if isinstance(approval, dict) and (
+        str(approval.get("audio_sha256") or "") != str(audio_sha256)
+        or int(approval.get("audio_revision") or 0) != revision
+    ):
+        quality.pop("pre_background_approval", None)
+    return quality, OUTCOME_UNAVAILABLE
+
+
+def _reference_generation_payload(job: Any) -> dict[str, Any]:
+    return {
+        "job_id": str(getattr(job, "job_id", "") or ""),
+        "audio_sha256": str(getattr(job, "input_audio_sha256", "") or ""),
+        "audio_revision": int(getattr(job, "audio_revision", 0) or 0),
+        "artist": str(getattr(job, "artist", "") or ""),
+        "title": str(getattr(job, "song_title", "") or ""),
+        "workload_class": str(getattr(job, "workload_class", "") or "interactive"),
+    }
+
+
+def _publish_reference_generation(payload: dict[str, Any]) -> None:
+    try:
+        from reference_generation import enqueue_reference_generation
+        enqueue_reference_generation(
+            payload["job_id"],
+            audio_sha256=payload["audio_sha256"],
+            audio_revision=int(payload["audio_revision"]),
+            artist=payload["artist"],
+            title=payload["title"],
+            workload_class=payload["workload_class"],
+        )
+    except Exception:
+        logger.warning(
+            "Reference generation was not queued job=%s",
+            payload.get("job_id"),
+        )
+
+
+def _schedule_reference_generation(job: Any) -> None:
+    """Publish generation after the session that owns the row commits.
+
+    The worker opens its own session. A job published before commit can
+    finish as missing and is not retried, while the unavailable marker
+    already counts as bound. A caller that keeps the transaction
+    (``commit=False``) still publishes on its later commit; a rollback
+    drops the intent.
+    """
+    payload = _reference_generation_payload(job)
+    try:
+        from sqlalchemy.orm import object_session
+        session = object_session(job)
+    except Exception:
+        session = None
+    if session is None:
+        _publish_reference_generation(payload)
+        return
+    pending = session.info.setdefault("reference_generation_pending", [])
+    key = (payload["job_id"], payload["audio_sha256"], payload["audio_revision"])
+    if any(
+        (item["job_id"], item["audio_sha256"], item["audio_revision"]) == key
+        for item in pending
+    ):
+        return
+    pending.append(payload)
+    if session.info.get("reference_generation_hooks"):
+        return
+    session.info["reference_generation_hooks"] = True
+    from sqlalchemy import event
+
+    @event.listens_for(session, "after_commit")
+    def _publish_after_commit(sess):
+        items = list(sess.info.pop("reference_generation_pending", []))
+        for item in items:
+            _publish_reference_generation(item)
+
+    @event.listens_for(session, "after_rollback")
+    def _drop_after_rollback(sess):
+        sess.info.pop("reference_generation_pending", None)
+
+
+def ensure_job_reference(
+    job: Any,
+    *,
+    donor: Any = None,
+    enqueue: bool = True,
+    source_version: dict[str, Any] | None = None,
+) -> str:
+    """Persist :func:`install_bound_reference` on a job row.
+
+    Generation is queued only when a new unavailable marker was written,
+    and only once the owning transaction commits. A second call finds the
+    marker already bound and does not queue again.
+    """
+    quality, outcome = install_bound_reference(
+        getattr(job, "transcription_quality", None),
+        audio_sha256=str(getattr(job, "input_audio_sha256", None) or ""),
+        audio_revision=int(getattr(job, "audio_revision", None) or 0),
+        donor=donor,
+        source_version=source_version,
+    )
+    if outcome != OUTCOME_IDENTITY_MISSING:
+        job.transcription_quality = quality
+    if outcome == OUTCOME_UNAVAILABLE and enqueue:
+        _schedule_reference_generation(job)
+    return outcome
+
+
+def autofill_unavailable_reference(
+    quality: dict[str, Any] | None,
+    *,
+    audio_sha256: str,
+    audio_revision: int,
+) -> tuple[dict[str, Any], bool]:
+    """Write the manual-review marker only when no hypothesis is present.
+
+    A hypothesis that is present but bound to another SHA or revision is
+    left untouched so approval keeps rejecting it.
+    """
+    quality = dict(quality or {})
+    if quality.get("reference_hypothesis"):
+        return quality, False
+    updated, outcome = install_bound_reference(
+        quality,
+        audio_sha256=audio_sha256,
+        audio_revision=audio_revision,
+        source_version={"installed_by": "approve_lyrics_autofill"},
+    )
+    return updated, outcome == OUTCOME_UNAVAILABLE
+
+
+def reference_generation_may_replace(
+    hypothesis: Any,
+    *,
+    audio_sha256: str,
+    audio_revision: int,
+) -> bool:
+    """Whether a later Gemini pass may replace the stored hypothesis.
+
+    Only a missing hypothesis, or an unavailable marker for this exact
+    audio that a human has not approved yet, may be replaced. A reference
+    from another SHA or revision stays in place and keeps failing its bind.
+    """
+    if not isinstance(hypothesis, dict) or not hypothesis:
+        return True
+    ok, _reason = validate_binding(
+        hypothesis,
+        audio_sha256=audio_sha256,
+        audio_revision=audio_revision,
+    )
+    if not ok or hypothesis.get("availability") != "unavailable":
+        return False
+    return hypothesis.get("review_status") != "human_line_review_approved"
+
+
+def reference_contract_applies(job: Any) -> bool:
+    """Campaign lyric jobs must carry an audio-bound reference once done.
+
+    Art tracks never have lyrics. Interactive renders predate this contract
+    and are not failed by the integrity check.
+    """
+    if bool((getattr(job, "render_params", None) or {}).get("art_track")):
+        return False
+    return bool(
+        str(getattr(job, "workload_class", "") or "") == "batch"
+        and getattr(job, "campaign_id", None)
+    )
+
+
+def done_reference_gap(job: Any) -> str | None:
+    """Reason a finished campaign job has no reference bound to its audio."""
+    if str(getattr(job, "status", "") or "") != "done":
+        return None
+    if not reference_contract_applies(job):
+        return None
+    quality = getattr(job, "transcription_quality", None)
+    hypothesis = quality.get("reference_hypothesis") if isinstance(quality, dict) else None
+    ok, reason = validate_binding(
+        hypothesis,
+        audio_sha256=str(getattr(job, "input_audio_sha256", None) or ""),
+        audio_revision=int(getattr(job, "audio_revision", None) or 0),
+    )
+    return None if ok else reason

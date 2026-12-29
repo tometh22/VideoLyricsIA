@@ -15,7 +15,7 @@ sintético fijo. Lo único variable es ruido de encoder → comparación
 perceptual con tolerancia.
 
 Uso:
-    python3 scripts/golden_render.py --base-url https://api-staging-....up.railway.app
+    python3 scripts/golden_render.py --base-url https://api-staging.genly.pro
     python3 scripts/golden_render.py --base-url ... --bless   # regenerar goldens
 
 Goldens en tests/golden_frames/{combo}_{artefacto}.png. El modo normal
@@ -191,6 +191,15 @@ def _extract_frame(video, second, dest):
     ], check=True)
 
 
+def extract_frame(video, second, dest):
+    """Grab one frame from an already-rendered video.
+
+    Gate C and the golden harness share this call. It only reads ``video``
+    and writes a single image; it does not re-encode or render a new asset.
+    """
+    _extract_frame(video, second, dest)
+
+
 def _mean_abs_diff(path_a, path_b) -> float:
     from PIL import Image, ImageChops, ImageStat
     a = Image.open(path_a).convert("RGB")
@@ -250,11 +259,9 @@ def main():
             "background_mode": "as_is",
             **{k: str(v) for k, v in combo["params"].items()},
         }
-        # curl para el multipart: el edge de Railway resetea los POST
-        # multipart de urllib (broken pipe); curl negocia Expect/100 bien
-        # y existe tanto local como en los runners de GitHub.
-        # --http1.1: el edge de Railway corta streams multipart por h2
-        # (curl exit 92, "stream not closed cleanly").
+        # curl para el multipart: algunos edges (el de Railway, ya retirado,
+        # entre ellos) resetean los POST multipart de urllib. curl negocia
+        # Expect/100 y --http1.1 evita el corte de streams h2 (curl exit 92).
         cmd = ["curl", "-sS", "--http1.1", "-m", "180", "-X", "POST",
                f"{base}/generate",  # la RUTA es /generate (generate_with_segments es el nombre de la función)
                "-H", f"Authorization: Bearer {token}",

@@ -79,7 +79,10 @@ _TIMING = re.compile(
     re.I)
 _VISUAL = re.compile(
     r"\b(?:fondo|background|escena|imagen|animaci[oó]n|logo|armas?|banderas?|perrit[oa]s?|colores?|paleta"
-    r"|iluminaci[oó]n|cuerpos?|pie\s+que|portada|personas?)\b", re.I)
+    r"|iluminaci[oó]n|cuerpos?|pie\s+que|portada|personas?"
+    r"|tipograf[ií]as?|fuentes?|fonts?"
+    r"|tipo\s+de\s+letra|estilo\s+de\s+letra|tama[nñ]o\s+de\s+(?:la\s+)?letra)\b",
+    re.I)
 # Verbos con los que empieza una instrucción que NO es letra.
 _INSTRUCTION = re.compile(
     r"^(?:sacar|sacarle|quitar|cambiar|revisar|chequear|verificar|sincroniz|acomodar|alargar|mover|unir|separar"
@@ -222,6 +225,31 @@ def extract_requests(comment: str) -> dict[str, Any]:
 def visual_only(comment: str) -> bool:
     kinds = set(extract_requests(comment)["kinds"])
     return kinds == {"visual"} or kinds == {"visual", "other"}
+
+
+def latest_render_at(job):
+    """When the cut the portal would ship was last rendered.
+
+    An editor approval does not move this. A font or background fix is a new
+    render: ``_rendered_at`` on the current cut, the archive time of an
+    overwrite, or the original completion, whichever is latest.
+    """
+    params = getattr(job, "render_params", None) or {}
+    if not isinstance(params, dict):
+        params = {}
+    candidates = [
+        latest_overwrite(job),
+        timestamp(params.get("_rendered_at")),
+        timestamp(getattr(job, "completed_at", None)),
+    ]
+    return max((value for value in candidates if value is not None), default=None)
+
+
+def comparison_anchor(comment: str, *, version_at, rendered_at):
+    """Visual-only requests are answered by a render, not by a lyric approval."""
+    if visual_only(comment):
+        return rendered_at
+    return version_at
 
 
 def _stream(segments: Iterable[dict]) -> list[tuple[str, int]]:
@@ -377,7 +405,7 @@ def evaluate(db, ddb, jobs: list, at: datetime | None = None) -> dict[str, dict[
             (version_at, revision), source = approved[job.job_id], "editor_version"
         elif timestamp(job.approved_at) is not None:
             version_at, source = timestamp(job.approved_at), "job_approved_at"
-        rendered_at = latest_overwrite(job) or timestamp(job.completed_at)
+        rendered_at = latest_render_at(job)
         lineage = lineages.get(job.job_id, {job.job_id})
         newer = []
         for request, delivery in rows:
@@ -387,8 +415,11 @@ def evaluate(db, ddb, jobs: list, at: datetime | None = None) -> dict[str, dict[
             if submitted is None or submitted > at:
                 continue
             # Un pedido sólo visual se atiende con un render nuevo, no con
-            # una aprobación de letra.
-            reference = rendered_at if visual_only(request.comment) else version_at
+            # una aprobación de letra. Si hay versión del editor, igual se
+            # compara contra el render: cambiar la fuente no re-aprueba la letra.
+            reference = comparison_anchor(
+                request.comment, version_at=version_at, rendered_at=rendered_at,
+            )
             if reference is not None and reference < submitted:
                 newer.append(_brief(request, delivery))
         newer.sort(key=lambda item: (item["submitted_at"] or "", item["id"]))

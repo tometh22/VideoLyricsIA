@@ -54,6 +54,7 @@ def clean_batch_campaign_rows():
                     "batch.lyrics_and_timing_approved",
                     "batch.lyrics_approval_reopened",
                     "batch.reference_hypothesis_recovered",
+                    "batch.reference_hypothesis_autofilled_unavailable",
                 )),
             ).delete(synchronize_session=False)
             session.query(BatchCampaignItem).delete(synchronize_session=False)
@@ -515,13 +516,31 @@ def test_render_capacity_reuses_the_current_final_review_slot(db, monkeypatch, c
         db.commit()
         batch.enforce_render_capacity(db, candidate, correction=True)
 
-    # Corrections still share the bounded render window.
-    other.status = "editing"
+    # A full window of new renders blocks another new video. A repair of a
+    # video that already exists does not take a slot and is not refused.
     monkeypatch.setattr(batch, "RENDER_WINDOW", 1)
-    db.commit()
-    with pytest.raises(HTTPException) as exc:
+    other.status = "rendering"
+    for status in ("pending_review", "done", "rejected"):
+        candidate.status = status
+        db.commit()
         batch.enforce_render_capacity(db, candidate, correction=True)
-    assert exc.value.detail["code"] == "batch_render_window_full"
+    # A completed campaign still accepts those repairs. A new generation is
+    # only legal while the campaign is active, and the window still stops it.
+    campaign.status = "active"
+    candidate.status = "lyrics_approved"
+    # jobs.status is varchar(20); "background_generating" (22) cannot be
+    # stored. The window still counts it, but only the statuses that fit
+    # are written here.
+    for active_status in ("queued", "processing", "rendering"):
+        other.status = active_status
+        db.commit()
+        with pytest.raises(HTTPException) as exc:
+            batch.enforce_render_capacity(db, candidate)
+        assert exc.value.detail["code"] == "batch_render_window_full"
+    # An in-flight repair stays in "editing" and must not fill that window.
+    other.status = "editing"
+    db.commit()
+    batch.enforce_render_capacity(db, candidate)
 
     other.status = "pending_review"
     candidate.status = "lyrics_approved"
@@ -932,12 +951,47 @@ def test_legacy_variant_reference_recovery_keeps_native_approval_guards(
         lyrics_confirmed=True, timings_confirmed=True, heard_against_audio=True,
     )
     actor = {"id": user.id, "tenant_id": campaign.tenant_id, "role": "admin"}
-    if case != "matching":
+    # Invalid evidence stays fail-closed: it is not "no evidence".
+    if case == "child_has_evidence":
         with pytest.raises(HTTPException) as exc:
             batch.approve_campaign_lyrics(campaign.id, child.job_id, request, actor, db)
         assert exc.value.status_code == 409
         assert exc.value.detail["code"] == "reference_hypothesis_missing"
         db.rollback()
+        return
+    # A job enrolled in the machine-snapshot contract still cannot be approved
+    # without that snapshot. The reference marker does not waive it.
+    if case == "child_snapshot_required":
+        with pytest.raises(HTTPException) as exc:
+            batch.approve_campaign_lyrics(campaign.id, child.job_id, request, actor, db)
+        assert exc.value.status_code == 409
+        assert exc.value.detail["code"] == "machine_snapshot_missing"
+        db.rollback()
+        return
+    if case != "matching":
+        response = batch.approve_campaign_lyrics(campaign.id, child.job_id, request, actor, db)
+        assert response["status"] == (
+            "lyrics_approved" if case == "not_post_render" else "done"
+        )
+        db.refresh(child)
+        marker = child.transcription_quality["reference_hypothesis"]
+        assert marker["availability"] == "unavailable"
+        assert marker["reference_text"] == ""
+        assert marker["audio_sha256"] == audio_sha
+        assert marker["audio_revision"] == 1
+        assert marker["review_status"] == "human_line_review_approved"
+        assert child.transcription_quality["manual_full_review_required"] is True
+        assert "Referencia mutable" not in marker["reference_text"]
+        assert "ALTERADO" not in marker["reference_text"]
+        event = db.query(AuditLog).filter_by(
+            action="batch.reference_hypothesis_autofilled_unavailable",
+        ).one()
+        assert event.detail["job_id"] == child.job_id
+        assert event.detail["audio_sha256"] == audio_sha
+        assert event.detail["manual_full_review_required"] is True
+        assert db.query(AuditLog).filter_by(
+            action="batch.reference_hypothesis_recovered",
+        ).count() == 0
         return
     response = batch.approve_campaign_lyrics(campaign.id, child.job_id, request, actor, db)
     assert response["status"] == "done"
@@ -1893,3 +1947,114 @@ def test_final_claim_does_not_guess_when_change_requests_cannot_be_read(db, monk
     monkeypatch.setattr("campaign_creative.portal_history", broken)
     result = _claim_final(campaign, actor, db, portal="changes")
     assert result == {"job_id": None, "empty": True}
+
+
+def test_approve_without_reference_or_evidence_autofills_manual_review(db, monkeypatch):
+    monkeypatch.setenv("BATCH_CAMPAIGN_ENABLED", "1")
+    monkeypatch.setenv("LYRIC_REVIEW_MODE", "off")
+    campaign = _campaign(db, 1)
+    item = db.query(BatchCampaignItem).filter_by(campaign_id=campaign.id).one()
+    user = db.query(User).first()
+    segments = [
+        {"segment_id": "line-1", "start": 0, "end": 1, "text": "Hola"},
+        {"segment_id": "line-2", "start": 1, "end": 2, "text": "mundo"},
+    ]
+    audio_sha = "7" * 64
+    job = Job(
+        job_id=uuid.uuid4().hex[:12], user_id=user.id,
+        tenant_id=campaign.tenant_id, artist=item.artist,
+        song_title=item.title, filename=item.filename,
+        status="transcribed_pending", workload_class="batch",
+        campaign_id=campaign.id, campaign_item_id=item.id,
+        segments_json=segments, segments_revision=0,
+        input_audio_sha256=audio_sha, audio_revision=1,
+        transcription_quality={"decision": "review_required"},
+        machine_snapshot_required=False,
+    )
+    db.add(job)
+    db.add(EditorDocument(
+        job_id=job.job_id, tenant_id=campaign.tenant_id,
+        current_segments=segments, original_segments=segments, revision=0,
+        machine_evidence=None,
+    ))
+    db.commit()
+    request = batch.LyricsApprovalRequest(
+        editor_revision=0, confirmed_line_ids=["line-1", "line-2"],
+        lyrics_confirmed=True, timings_confirmed=True, heard_against_audio=True,
+    )
+    actor = {"id": user.id, "tenant_id": campaign.tenant_id, "role": "admin"}
+    response = batch.approve_campaign_lyrics(campaign.id, job.job_id, request, actor, db)
+    assert response["status"] == "lyrics_approved"
+    db.refresh(job)
+    marker = job.transcription_quality["reference_hypothesis"]
+    assert marker["availability"] == "unavailable"
+    assert marker["audio_sha256"] == audio_sha
+    assert marker["review_status"] == "human_line_review_approved"
+    assert job.transcription_quality["manual_full_review_required"] is True
+    audit = db.query(AuditLog).filter_by(
+        action="batch.reference_hypothesis_autofilled_unavailable",
+    ).one()
+    assert audit.detail["job_id"] == job.job_id
+    assert audit.detail["manual_full_review_required"] is True
+    repeated = batch.approve_campaign_lyrics(campaign.id, job.job_id, request, actor, db)
+    assert repeated["deduplicated"] is True
+    assert db.query(AuditLog).filter_by(
+        action="batch.reference_hypothesis_autofilled_unavailable",
+    ).count() == 1
+
+
+@pytest.mark.parametrize("case", ["sha", "revision"])
+def test_approve_rejects_reference_from_another_audio_identity(db, monkeypatch, case):
+    monkeypatch.setenv("BATCH_CAMPAIGN_ENABLED", "1")
+    monkeypatch.setenv("LYRIC_REVIEW_MODE", "off")
+    campaign = _campaign(db, 1)
+    item = db.query(BatchCampaignItem).filter_by(campaign_id=campaign.id).one()
+    user = db.query(User).first()
+    segments = [
+        {"segment_id": "line-1", "start": 0, "end": 1, "text": "Hola"},
+    ]
+    audio_sha = "8" * 64
+    hypothesis_sha = "9" * 64 if case == "sha" else audio_sha
+    hypothesis_revision = 1 if case == "sha" else 4
+    job = Job(
+        job_id=uuid.uuid4().hex[:12], user_id=user.id,
+        tenant_id=campaign.tenant_id, artist=item.artist,
+        song_title=item.title, filename=item.filename,
+        status="transcribed_pending", workload_class="batch",
+        campaign_id=campaign.id, campaign_item_id=item.id,
+        segments_json=segments, segments_revision=0,
+        input_audio_sha256=audio_sha, audio_revision=1,
+        transcription_quality={
+            "reference_hypothesis": build_reference_hypothesis(
+                text="Otra toma",
+                provider="gemini-2.5-flash-audio",
+                audio_sha256=hypothesis_sha,
+                audio_revision=hypothesis_revision,
+                source_kind="gemini_complete_audio_derived",
+                complete_audio_verified=True,
+            ),
+        },
+    )
+    db.add(job)
+    db.add(EditorDocument(
+        job_id=job.job_id, tenant_id=campaign.tenant_id,
+        current_segments=segments, original_segments=segments, revision=0,
+    ))
+    db.commit()
+    with pytest.raises(HTTPException) as exc:
+        batch.approve_campaign_lyrics(
+            campaign.id, job.job_id,
+            batch.LyricsApprovalRequest(
+                editor_revision=0, confirmed_line_ids=["line-1"],
+                lyrics_confirmed=True, timings_confirmed=True, heard_against_audio=True,
+            ),
+            {"id": user.id, "tenant_id": campaign.tenant_id, "role": "admin"},
+            db,
+        )
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == (
+        "reference_audio_mismatch" if case == "sha" else "reference_audio_revision_mismatch"
+    )
+    assert db.query(AuditLog).filter_by(
+        action="batch.reference_hypothesis_autofilled_unavailable",
+    ).count() == 0

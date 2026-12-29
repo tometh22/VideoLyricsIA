@@ -25,6 +25,9 @@ _logger = logging.getLogger("genly.jobs")
 _CURRENT_JOB_ATTEMPT: ContextVar[tuple[str, str] | None] = ContextVar(
     "genly_current_job_attempt", default=None,
 )
+_TERMINAL_OUTBOX_FENCE: ContextVar[tuple[str, str] | None] = ContextVar(
+    "genly_terminal_outbox_fence", default=None,
+)
 
 
 @contextmanager
@@ -45,6 +48,21 @@ def current_job_attempt_id(kind: str) -> str | None:
     if attempt is None or attempt[0] != kind:
         return None
     return attempt[1]
+
+
+@contextmanager
+def bind_terminal_outbox_fence(event_id: str, event_type: str):
+    """Fence a terminal job write to the outbox event that still owns it.
+
+    ``update_job`` holds the row lock, so the check sees a retry that
+    committed a newer attempt. Advisory events (quality, correction) and
+    superseded pipeline/edit attempts must not mark the replacement error.
+    """
+    token = _TERMINAL_OUTBOX_FENCE.set((str(event_id), str(event_type or "")))
+    try:
+        yield
+    finally:
+        _TERMINAL_OUTBOX_FENCE.reset(token)
 
 
 def _report_shared_input_delete_attempt(job: Job, caller: str) -> None:
@@ -957,6 +975,18 @@ def update_job(job_id: str, **kwargs) -> None:
                 _logger.warning(
                     "[%s-fence] ignored stale update job=%s attempt=%s active=%s",
                     kind, job_id, attempt_id, getattr(job, column, None),
+                )
+                return
+
+        terminal_fence = _TERMINAL_OUTBOX_FENCE.get()
+        if terminal_fence is not None:
+            from transactional_outbox import event_owns_terminal_update
+            if not event_owns_terminal_update(
+                db, job, terminal_fence[0], terminal_fence[1],
+            ):
+                _logger.info(
+                    "[outbox-fence] ignored terminal update job=%s event=%s type=%s",
+                    job_id, terminal_fence[0], terminal_fence[1],
                 )
                 return
 

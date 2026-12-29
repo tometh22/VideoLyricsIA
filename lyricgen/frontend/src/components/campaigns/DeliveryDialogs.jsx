@@ -34,6 +34,11 @@ export function SendToPortalDialog({ campaignId, kind = "lyric_video", videos, d
   const [guardBlocked, setGuardBlocked] = useState([]);
   const [publishAnyway, setPublishAnyway] = useState(false);
   const [overrideReason, setOverrideReason] = useState("");
+  const [qualityRows, setQualityRows] = useState([]);
+  const [lyricsAnyway, setLyricsAnyway] = useState(false);
+  const [lyricsReason, setLyricsReason] = useState("");
+  const [backgroundAnyway, setBackgroundAnyway] = useState(false);
+  const [backgroundReason, setBackgroundReason] = useState("");
   // Resumen antes de publicar (PUBLISH_REVIEW_SUMMARY=prompt): por canción,
   // líneas que nadie escuchó y avisos precisos sin mirar. Una sola
   // confirmación para todo el envío; el backend exige los tokens vistos.
@@ -55,8 +60,12 @@ export function SendToPortalDialog({ campaignId, kind = "lyric_video", videos, d
     if (!jobList) return undefined;
     const abort = new AbortController();
     campaignRequest(`/batch/campaigns/${encodeURIComponent(campaignId)}/deliveries/change-request-guard?job_ids=${encodeURIComponent(jobList)}`, { signal: abort.signal })
-      .then((result) => { if (!abort.signal.aborted) setGuardBlocked(Array.isArray(result?.blocked) ? result.blocked : []); })
-      .catch(() => { if (!abort.signal.aborted) setGuardBlocked([]); });
+      .then((result) => {
+        if (abort.signal.aborted) return;
+        setGuardBlocked(Array.isArray(result?.blocked) ? result.blocked : []);
+        setQualityRows(Array.isArray(result?.quality_gate) ? result.quality_gate : []);
+      })
+      .catch(() => { if (!abort.signal.aborted) { setGuardBlocked([]); setQualityRows([]); } });
     return () => abort.abort();
   }, [campaignId, jobList]);
   useEffect(() => {
@@ -70,8 +79,19 @@ export function SendToPortalDialog({ campaignId, kind = "lyric_video", videos, d
   const selectedJobs = new Set(videos.map((video) => video.job_id));
   const blocked = guardBlocked.filter((entry) => selectedJobs.has(entry.job_id));
   const blockedJobs = new Set(blocked.map((entry) => entry.job_id));
-  const sendable = publishAnyway ? videos.length : videos.filter((video) => !blockedJobs.has(video.job_id)).length;
+  const qualityHeld = qualityRows.filter((entry) => selectedJobs.has(entry.job_id) && (entry.lyrics_blocked || entry.background_blocked || entry.blocked));
+  const lyricsHeld = qualityHeld.filter((entry) => entry.lyrics_blocked || (entry.blocked && entry.code !== "sensitive_background_unresolved"));
+  const backgroundHeld = qualityHeld.filter((entry) => entry.background_blocked || entry.code === "sensitive_background_unresolved");
+  const qualityNotes = qualityRows.filter((entry) => selectedJobs.has(entry.job_id) && !entry.blocked && !entry.lyrics_blocked && !entry.background_blocked);
+  const heldJobs = new Set([
+    ...(publishAnyway ? [] : blockedJobs),
+    ...(lyricsAnyway ? [] : lyricsHeld.map((entry) => entry.job_id)),
+    ...(backgroundAnyway ? [] : backgroundHeld.map((entry) => entry.job_id)),
+  ]);
+  const sendable = videos.filter((video) => !heldJobs.has(video.job_id)).length;
   const overrideMissingReason = publishAnyway && blocked.length > 0 && !overrideReason.trim();
+  const lyricsMissingReason = lyricsAnyway && lyricsHeld.length > 0 && !lyricsReason.trim();
+  const backgroundMissingReason = backgroundAnyway && backgroundHeld.length > 0 && !backgroundReason.trim();
   const reviewShown = reviewSummaries.filter((summary) => selectedJobs.has(summary.job_id)
     && (publishAnyway || !blockedJobs.has(summary.job_id)));
   const songIds = new Set(videos.map((video) => video.item_id));
@@ -97,14 +117,22 @@ export function SendToPortalDialog({ campaignId, kind = "lyric_video", videos, d
     const override = overriding
       ? { publish_anyway: true, override_reason: overrideReason.trim(), override_job_ids: blocked.map((entry) => entry.job_id) }
       : {};
+    const lyricsOverride = lyricsAnyway && lyricsHeld.length > 0
+      ? { lyrics_override: true, lyrics_override_reason: lyricsReason.trim(), lyrics_override_job_ids: lyricsHeld.map((entry) => entry.job_id) }
+      : {};
+    const backgroundOverride = backgroundAnyway && backgroundHeld.length > 0
+      ? { background_override: true, background_override_reason: backgroundReason.trim() }
+      : {};
     const reviewTokens = reviewShown.length ? { publish_review_tokens: tokensOf(reviewShown) } : {};
-    const signature = JSON.stringify([kind, portal, [...ids].sort(), resolve, closing ? note.trim() : "", override]);
+    const signature = JSON.stringify([kind, portal, [...ids].sort(), resolve, closing ? note.trim() : "", override, lyricsOverride, backgroundOverride]);
     if (!keys.has(signature)) keys.set(signature, newKey(campaignId));
     try {
       const operation = await campaignPost(`/batch/campaigns/${encodeURIComponent(campaignId)}/deliveries`, {
         ...selection, destination_portal: portal, idempotency_key: keys.get(signature),
         ...(closing ? { resolve_requests: resolve, ...(note.trim() ? { resolution_note: note.trim() } : {}) } : {}),
         ...override,
+        ...lyricsOverride,
+        ...backgroundOverride,
         ...reviewTokens,
       });
       // The key exists to make a LOST response safe to retry. Once the operation
@@ -119,6 +147,12 @@ export function SendToPortalDialog({ campaignId, kind = "lyric_video", videos, d
         const review = publishReviewFrom(sendError.detail);
         if (review) setReviewSummaries(review.summaries);
         setError("Antes de enviar, mirá el resumen de líneas sin escuchar y avisos sin mirar. Si está bien, confirmá «Publicar igual».");
+        return;
+      }
+      if (sendError.code === "official_lyrics_unresolved" || sendError.code === "sensitive_background_unresolved") {
+        const rows = Array.isArray(sendError.detail?.blocked) ? sendError.detail.blocked : [];
+        if (rows.length) setQualityRows(rows);
+        setError(sendError.message || "Hay canciones con pendientes del control de calidad. Corregilas, o publicá igual con un motivo.");
         return;
       }
       if (sendError.code === GUARD_CODE) {
@@ -151,6 +185,44 @@ export function SendToPortalDialog({ campaignId, kind = "lyric_video", videos, d
       <ul className="max-h-44 space-y-1 overflow-auto rounded-xl bg-black/20 p-3 text-sm text-ink-secondary">
         {videos.map((video) => <li key={video.job_id} className="truncate"><span className="text-white">{video.title}</span> · {video.artist}</li>)}
       </ul>
+      {(lyricsHeld.length > 0 || backgroundHeld.length > 0 || qualityNotes.length > 0) && <fieldset className="space-y-2 rounded-xl bg-rose-400/[0.06] p-3 ring-1 ring-rose-300/25">
+        <legend className="px-1 text-sm font-medium text-rose-100">Control de calidad</legend>
+        {lyricsHeld.length > 0 && <div className="space-y-2">
+          <p className="text-xs text-ink-secondary">Estas canciones no se envían: la letra oficial tiene pendientes. Corregí la letra, o publicá igual con un motivo.</p>
+          <ul className="space-y-1 text-sm">
+            {lyricsHeld.map((entry) => <li key={`lyrics-${entry.job_id}`}>
+              <span className="text-white">{entry.title || entry.job_id}</span>
+              {entry.message ? <span className="block text-xs text-ink-secondary">{entry.message}</span> : null}
+            </li>)}
+          </ul>
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <input type="checkbox" checked={lyricsAnyway} disabled={busy} onChange={(event) => setLyricsAnyway(event.target.checked)} aria-label="Publicar igual la letra oficial" />
+            Publicar igual estas canciones
+          </label>
+          {lyricsAnyway && <label className="block text-xs text-ink-secondary">Motivo (obligatorio; queda registrado)
+            <textarea aria-label="Motivo para publicar igual la letra" className={`${inputClass} mt-1 min-h-[56px]`} maxLength={1000} value={lyricsReason} disabled={busy} onChange={(event) => setLyricsReason(event.target.value)} />
+          </label>}
+        </div>}
+        {backgroundHeld.length > 0 && <div className="space-y-2">
+          <p className="text-xs text-ink-secondary">El fondo de estas canciones está marcado. Cambiá el fondo, o publicá igual con un motivo.</p>
+          <ul className="space-y-1 text-sm">
+            {backgroundHeld.map((entry) => <li key={`bg-${entry.job_id}`}>
+              <span className="text-white">{entry.title || entry.job_id}</span>
+              {entry.message ? <span className="block text-xs text-ink-secondary">{entry.message}</span> : null}
+            </li>)}
+          </ul>
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <input type="checkbox" checked={backgroundAnyway} disabled={busy} onChange={(event) => setBackgroundAnyway(event.target.checked)} aria-label="Publicar igual el fondo" />
+            Publicar igual este fondo
+          </label>
+          {backgroundAnyway && <label className="block text-xs text-ink-secondary">Motivo (obligatorio; queda registrado)
+            <textarea aria-label="Motivo para publicar igual el fondo" className={`${inputClass} mt-1 min-h-[56px]`} maxLength={1000} value={backgroundReason} disabled={busy} onChange={(event) => setBackgroundReason(event.target.value)} />
+          </label>}
+        </div>}
+        {qualityNotes.length > 0 && <ul className="space-y-1 text-xs text-ink-secondary">
+          {qualityNotes.map((entry) => <li key={`note-${entry.job_id}`}>{entry.title || entry.job_id}: {entry.message || "Hay un aviso. No frena el envío."}</li>)}
+        </ul>}
+      </fieldset>}
       {blocked.length > 0 && <fieldset className="space-y-2 rounded-xl bg-rose-400/[0.06] p-3 ring-1 ring-rose-300/25">
         <legend className="px-1 text-sm font-medium text-rose-100">Pedidos del cliente más nuevos que la letra aprobada</legend>
         <p className="text-xs text-ink-secondary">
@@ -195,7 +267,7 @@ export function SendToPortalDialog({ campaignId, kind = "lyric_video", videos, d
       {error && <Banner tone="danger">{error}</Banner>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="ghost" disabled={busy} onClick={onClose}>Cancelar</Button>
-        <Button variant="primary" disabled={busy || !portal || !videos.length || sendable === 0 || overrideMissingReason} onClick={send}>{busy ? "Enviando…" : reviewShown.length ? "Publicar igual" : "Confirmar envío"}</Button>
+        <Button variant="primary" disabled={busy || !portal || !videos.length || sendable === 0 || overrideMissingReason || lyricsMissingReason || backgroundMissingReason} onClick={send}>{busy ? "Enviando…" : reviewShown.length ? "Publicar igual" : "Confirmar envío"}</Button>
       </div>
     </div>
   </Modal>;

@@ -149,6 +149,15 @@ describe("LyricReviewPanel", () => {
     expect(screen.getByTestId("lyric-review-guide").textContent).toMatch(/una sola pantalla/);
   });
 
+  it("opens required agreeing points so the reviewer can correct or keep the line", () => {
+    renderPanel([missing, suggestion], { require_agreeing: true }, { forceOpen: true }, false);
+    expect(screen.getByTestId("lyric-review-heading")).toHaveTextContent("1 punto por decidir");
+    expect(screen.getByText(/Elegí «Corregir» o «Dejar como está»/)).toBeInTheDocument();
+    expect(screen.getByTestId("lyric-review-active")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Corregir/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Dejar como está/ })).toBeInTheDocument();
+  });
+
   it("toggles auto-listen as a pressed button", () => {
     const onToggleAutoPlay = vi.fn();
     renderPanel([missing], {}, { autoPlay: true, onToggleAutoPlay });

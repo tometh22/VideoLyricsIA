@@ -26,7 +26,7 @@ contra prod solo por workflow_dispatch explícito.
 
 Uso:
     PREFLIGHT_USERNAME=... PREFLIGHT_PASSWORD=... \
-    python3 -m scripts.preflight.edit_smoke --api-url https://api-staging-9b82.up.railway.app
+    python3 -m scripts.preflight.edit_smoke --api-url https://api-staging.genly.pro
 """
 
 from __future__ import annotations
@@ -363,8 +363,19 @@ def main() -> int:
         deadline = time.time() + args.render_timeout
         last = ""
         while time.time() < deadline:
-            st = requests.get(f"{api}/status/{job_id}", headers=headers,
-                              timeout=20).json()
+            try:
+                st = requests.get(f"{api}/status/{job_id}", headers=headers,
+                                  timeout=20).json()
+            except (requests.RequestException, ValueError) as exc:
+                # A proxy blip (empty body, HTTP 502 HTML) is not a render
+                # verdict. Keep polling until the deadline; a body that never
+                # becomes JSON still fails the smoke.
+                print(
+                    f"[edit-smoke]   {phase}: respuesta no JSON "
+                    f"({type(exc).__name__}), reintento"
+                )
+                time.sleep(15)
+                continue
             cur = f"{st.get('status')}|{st.get('current_step')}|{st.get('progress')}"
             if cur != last:
                 print(f"[edit-smoke]   {phase}: {cur}")

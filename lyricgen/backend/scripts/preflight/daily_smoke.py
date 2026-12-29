@@ -8,7 +8,7 @@ ALERT_EMAIL listing every red check with details.
 Exits non-zero on failure so GitHub Actions itself also flags the run red.
 
 Required env vars:
-  PRODUCTION_API_URL    base URL of the deployed API (default genly-ai.up.railway.app)
+  PRODUCTION_API_URL    base URL of the deployed API (default api.genly.pro)
   DATABASE_URL          public Postgres URL for the per-user override audit
   RESEND_API_KEY        for outbound email alert
   RESEND_FROM           verified sender (defaults to noreply@genly.pro)
@@ -34,7 +34,7 @@ ICON = {
 
 
 def main() -> int:
-    api_url = os.environ.get("PRODUCTION_API_URL") or "https://genly-ai.up.railway.app"
+    api_url = os.environ.get("PRODUCTION_API_URL") or "https://api.genly.pro"
     checks = [ProductionHealthCheck(api_url), VolumeCapsCheck()]
     results = [(execute(c), c) for c in checks]
 

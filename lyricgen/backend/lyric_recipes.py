@@ -63,19 +63,24 @@ NATIVE = {
     "duotono": "pop", "romantico": "soft", "degrade": "pop", "y2k": "pop",
     "golpe": "heavy", "recorte": "heavy", "diptico": "heavy",
     "diario": "pop", "nube": "pop", "puntada": "soft",
+    "mn_folklore": "soft", "mn_zamba": "soft", "mn_cumbia": "pop", "mn_cuarteto": "pop",
 }
 
 # Looks shown first in the wizard for each family.
 RECOMMENDED = {
     "heavy": ("golpe", "recorte", "diptico", "cinetico", "pincel", "bloque", "neon", "cine", "duotono", "perspectiva", "escalera", "una_por_una", "cosmico"),
-    "pop": ("diario", "nube", "cinetico", "pop70", "chat", "cuaderno", "y2k", "degrade", "duotono", "neon"),
+    "pop": ("diario", "nube", "cinetico", "pop70", "chat", "cuaderno", "y2k", "degrade", "duotono", "neon", "mn_cumbia", "mn_cuarteto"),
     "urban": ("bloque", "neon", "cinetico", "una_por_una", "escalera", "y2k", "perspectiva", "cosmico", "arco", "duotono"),
-    "soft": ("puntada", "diario", "cine", "ventana", "romantico", "pelicula", "cuaderno", "arco", "degrade", "cosmico", "chat"),
+    "soft": ("puntada", "diario", "cine", "ventana", "romantico", "pelicula", "cuaderno", "arco", "degrade", "cosmico", "chat", "mn_folklore", "mn_zamba"),
 }
 
 # Designed for one typography (Oswald + Knewave green, "Amigos"): picking them
 # keeps that design unless the operator asks for another variant.
-_ORIGINAL_AUTO_LOOKS = (*L.EDITORIAL_LAYOUTS, "escalera", "una_por_una", "ventana")
+# «Música Nuestra» is also fixed: the client approved exactly three faces
+# (Montserrat, Oswald, Barlow Condensed), so no recipe may swap them.
+MUSICA_NUESTRA_LOOKS = ("mn_folklore", "mn_zamba", "mn_cumbia", "mn_cuarteto")
+_ORIGINAL_AUTO_LOOKS = (*L.EDITORIAL_LAYOUTS, "escalera", "una_por_una", "ventana",
+                        *MUSICA_NUESTRA_LOOKS)
 
 # --- Font catalogue ------------------------------------------------------------------
 # id → (file, label, css family, css weight, families, roles)
@@ -84,6 +89,8 @@ _ORIGINAL_AUTO_LOOKS = (*L.EDITORIAL_LAYOUTS, "escalera", "una_por_una", "ventan
 FONTS = {
     "anton": ("Anton-Regular.ttf", "Anton", "Anton", 400, ("heavy", "urban"), ("text", "display")),
     "audiowide": ("Audiowide-Regular.ttf", "Audiowide", "Audiowide", 400, ("urban", "pop"), ("text", "display")),
+    # No families: only the «Música Nuestra» looks use it, never a recipe pool.
+    "barlow-condensed": ("BarlowCondensed-ExtraBoldItalic.ttf", "Barlow Condensed", "Barlow Condensed", 800, (), ("display", "text")),
     "bebas-neue": ("BebasNeue-Regular.ttf", "Bebas Neue", "Bebas Neue", 400, ("heavy", "urban"), ("text",)),
     "big-shoulders": ("BigShouldersDisplay-Black.ttf", "Big Shoulders", "Big Shoulders Display", 900, ("heavy", "urban", "pop"), ("text", "display")),
     "big-shoulders-light": ("BigShouldersDisplay-Light.ttf", "Big Shoulders Light", "Big Shoulders Display", 300, ("urban", "heavy"), ("text",)),
@@ -98,6 +105,8 @@ FONTS = {
     "metal-mania": ("MetalMania-Regular.ttf", "Metal Mania", "Metal Mania", 400, ("heavy",), ("display",)),
     "michroma": ("Michroma-Regular.ttf", "Michroma", "Michroma", 400, ("urban", "pop"), ("text", "display")),
     "montserrat": ("Montserrat-ExtraBold.ttf", "Montserrat", "Montserrat", 800, ("pop", "urban", "soft"), ("text", "ui", "display")),
+    # No families either: the body face of «Música Nuestra» · Zamba (weight 700).
+    "montserrat-bold": ("Montserrat-Bold.ttf", "Montserrat Bold", "Montserrat", 700, (), ("text",)),
     "neonderthaw": ("Neonderthaw-Regular.ttf", "Neonderthaw", "Neonderthaw", 400, ("urban", "soft"), ("script",)),
     "new-rocker": ("NewRocker-Regular.ttf", "New Rocker", "New Rocker", 400, ("heavy",), ("display",)),
     "nunito": ("Nunito-ExtraBold.ttf", "Nunito", "Nunito", 800, ("pop", "soft"), ("text", "ui")),
@@ -265,6 +274,8 @@ def recipe_for(look_id: str, genre: str, seed_key: str, variant: int) -> Recipe:
     look = L.LOOKS[look_id]
     family = family_of(genre) or NATIVE.get(look_id, "pop")
     variant = max(0, int(variant or 0))
+    if look_id in MUSICA_NUESTRA_LOOKS:
+        variant = 0       # the client approved exactly these faces: no other variant exists
     if variant == 0 and (family == NATIVE.get(look_id) or look_id in _ORIGINAL_AUTO_LOOKS):
         main = _FONT_BY_FILE.get(look.font_file, "montserrat")
         key = _FONT_BY_FILE.get(look.key_font or look.font_file, main)

@@ -1,7 +1,7 @@
 """P0 #6 — Production health probe.
 
 Hits the live /health endpoint at the configured PRODUCTION_API_URL (default
-https://genly-ai.up.railway.app) and verifies every subsystem the pipeline
+https://api.genly.pro) and verifies every subsystem the pipeline
 depends on is reachable:
 
   - HTTP 200 within a reasonable timeout
@@ -28,7 +28,7 @@ import json
 from ._base import Check, CheckResult
 
 
-DEFAULT_PROD_URL = "https://genly-ai.up.railway.app"
+DEFAULT_PROD_URL = "https://api.genly.pro"
 MIN_DISK_FREE_GB = 5.0
 
 # Acceptable values from /health for an "in-rotation production deploy".

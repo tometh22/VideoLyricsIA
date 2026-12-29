@@ -12,7 +12,7 @@ from genly_model_worker import StagingClient, WorkerError, run_claim
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--api-url", default="https://api-staging-9b82.up.railway.app")
+    parser.add_argument("--api-url", default="https://api-staging.genly.pro")
     parser.add_argument("--auth-file", type=Path, required=True)
     parser.add_argument("--selector", type=Path, required=True)
     parser.add_argument("--adapter", type=Path)

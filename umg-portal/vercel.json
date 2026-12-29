@@ -5,7 +5,7 @@
   "rewrites": [
     {
       "source": "/api/deliveries/:path*",
-      "destination": "https://genly-ai.up.railway.app/api/deliveries/:path*"
+      "destination": "https://api.genly.pro/api/deliveries/:path*"
     }
   ],
   "headers": [

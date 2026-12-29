@@ -185,6 +185,13 @@ def mode() -> str:
     return "off" if value == "off" else "observe"
 
 
+def require_agreeing() -> bool:
+    """When enabled, agreeing review points must be decided before approval."""
+    return os.environ.get("LYRIC_REVIEW_REQUIRE_AGREEING", "0").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
 def fold(text: str) -> str:
     folded = unicodedata.normalize("NFKD", str(text or "").lower())
     return "".join(ch for ch in folded if not unicodedata.combining(ch))

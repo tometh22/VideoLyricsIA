@@ -60,8 +60,8 @@ Run them via the repo-root Makefile:
 
 ```bash
 # from the repo root
-STAGING_API_URL=https://staging-api.example make preflight-staging
-PROD_API_URL=https://genly-ai.up.railway.app make preflight-prod
+STAGING_API_URL=https://api-staging.genly.pro make preflight-staging
+PROD_API_URL=https://api.genly.pro make preflight-prod
 ```
 
 or directly:

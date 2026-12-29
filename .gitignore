@@ -6,6 +6,7 @@ lyricgen/backend/venv/
 lyricgen/backend/__pycache__/
 lyricgen/outputs/
 lyricgen/frontend/node_modules/
+lyricgen/frontend/vendor/**/node_modules/
 lyricgen/frontend/dist/
 lyricgen/frontend/test-results/
 lyricgen/nginx/ssl/*.pem

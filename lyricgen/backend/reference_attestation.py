@@ -275,3 +275,86 @@ def effective_reference_gate_mode(
     if reference_required or source in {"lrclib", "genius", "gemini"}:
         return "enforce"
     return str(configured_mode or "off").strip().lower()
+
+
+# --- Public-lyrics (LRCLIB) gate, validated 01-Dec-2026 ---------------------
+# The structural attestation above was designed for catalogue sheets and is
+# too strict for community lyrics: on 60 unseen approved campaign songs it let
+# 13 of 53 LRCLIB lyrics through and left text errors unchanged (12.0 -> 12.1
+# per 100 approved words). The rule below was pre-registered on 24 catalogue
+# songs and validated on those 60: use the public lyric only when its
+# duration matches the upload and its words are close to what the audio-first
+# ASR heard (word edit distance), otherwise keep the audio transcription.
+# Result with Genly's own ASR as witness: 12.0 -> 10.0 errors per 100 words;
+# the alignment step still declines (and keeps the ASR) when the text does
+# not fit the audio.
+LRCLIB_MAX_EDIT_RATIO = 0.35
+LRCLIB_MAX_DURATION_DELTA_S = 5.0
+
+
+def _word_edit_distance(left: Sequence[str], right: Sequence[str]) -> int:
+    previous = list(range(len(right) + 1))
+    for i, token in enumerate(left, 1):
+        current = [i] + [0] * len(right)
+        for j, other in enumerate(right, 1):
+            current[j] = min(
+                previous[j] + 1,
+                current[j - 1] + 1,
+                previous[j - 1] + (token != other),
+            )
+        previous = current
+    return previous[-1]
+
+
+def assess_public_lyrics_gate(
+    reference_text: str,
+    asr_segments: Sequence[Mapping[str, Any]],
+    *,
+    reference_duration_s: float | None,
+    audio_duration_s: float | None,
+    max_edit_ratio: float = LRCLIB_MAX_EDIT_RATIO,
+    max_duration_delta_s: float = LRCLIB_MAX_DURATION_DELTA_S,
+) -> dict[str, Any]:
+    """Decide whether a public (LRCLIB) lyric may author the song's text.
+
+    Edit ratio = word-level Levenshtein distance between the audio-first ASR
+    and the public lyric, divided by the ASR word count (all words, accents
+    folded). Missing durations fail closed: without them a studio lyric can
+    land on a live cut or a radio edit, the failure that retired the old
+    LRCLIB fast path in May 2026.
+    """
+    asr_words = _tokens(_segments_text(asr_segments), include_stop_words=True)
+    reference_words = _tokens(reference_text, include_stop_words=True)
+    reference_duration = _finite(reference_duration_s)
+    audio_duration = _finite(audio_duration_s)
+    duration_delta = (
+        abs(reference_duration - audio_duration)
+        if reference_duration is not None and audio_duration is not None
+        else None
+    )
+    edit_ratio = (
+        _word_edit_distance(asr_words, reference_words) / len(asr_words)
+        if asr_words else None
+    )
+    reasons = []
+    if duration_delta is None:
+        reasons.append("duration_unknown")
+    elif duration_delta > max_duration_delta_s:
+        reasons.append("duration_mismatch")
+    if len(asr_words) < 4 or len(reference_words) < 4:
+        reasons.append("too_few_words")
+    elif edit_ratio is None or edit_ratio > max_edit_ratio:
+        reasons.append("asr_disagrees")
+    return {
+        "schema_version": "public-lyrics-gate-v1",
+        "allowed": not reasons,
+        "reasons": reasons,
+        "metrics": {
+            "duration_delta_s": round(duration_delta, 3) if duration_delta is not None else None,
+            "edit_ratio": round(edit_ratio, 6) if edit_ratio is not None else None,
+            "asr_word_count": len(asr_words),
+            "reference_word_count": len(reference_words),
+            "max_edit_ratio": max_edit_ratio,
+            "max_duration_delta_s": max_duration_delta_s,
+        },
+    }

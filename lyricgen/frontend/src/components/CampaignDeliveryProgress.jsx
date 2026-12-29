@@ -8,10 +8,16 @@ const errors = {
   ambiguous_replacement: "Hay varios pedidos del cliente vinculados a esta canción. Elegí la entrega a corregir desde Cambios antes de publicar.",
   change_request_newer_than_version: "Llegó un pedido del cliente más nuevo que la letra aprobada. Corregí y aprobá la letra, o enviala de nuevo con «Publicar igual» y un motivo.",
   metadata_not_canonical: "El artista o el título no están escritos como los pide UMG.",
+  official_lyrics_unresolved: "La letra oficial tiene pendientes. Corregila, o enviá de nuevo con un motivo.",
+  sensitive_background_unresolved: "El fondo muestra contenido sensible. Cambialo, o enviá de nuevo con un motivo.",
   unexpected_error: "Ocurrió un error inesperado al publicar. Se puede reintentar.",
 };
-// Códigos cuyo detalle dice qué corregir (el nombre que pide UMG).
-const DETAIL_CODES = new Set(["metadata_not_canonical"]);
+// Códigos cuyo detalle dice qué línea o qué fondo hay que mirar.
+const DETAIL_CODES = new Set([
+  "metadata_not_canonical",
+  "official_lyrics_unresolved",
+  "sensitive_background_unresolved",
+]);
 const RETRY_CODES = {
   operation_in_progress: "El envío todavía se está procesando. Esperá a que termine o a que aparezca como detenido.",
   nothing_to_retry: "No queda nada para reintentar en este envío.",

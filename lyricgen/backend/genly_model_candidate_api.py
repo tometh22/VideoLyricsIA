@@ -458,6 +458,14 @@ def create_test_copy(db, body, user):
     copy.input_audio_sha256 = source.input_audio_sha256
     copy.input_audio_etag = source.input_audio_etag
     copy.audio_revision = source.audio_revision
+    from reference_hypothesis import ensure_job_reference
+    source_quality = source.transcription_quality if isinstance(source.transcription_quality, dict) else {}
+    ensure_job_reference(
+        copy,
+        donor=source_quality.get("reference_hypothesis"),
+        enqueue=False,
+        source_version={"installed_by": "genly_model_test_copy"},
+    )
     copy.segments_json = baseline
     copy.segments_revision = 0
     copy.machine_snapshot_required = False

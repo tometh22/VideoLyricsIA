@@ -97,6 +97,9 @@ class AssLine:
     # Per-line fill colour (#RRGGBB, "" = style colour). Used by lyric looks
     # to paint the title card's artist in the look's accent.
     color: str = ""
+    # Letter spacing in px (\\fsp). Used by the poster title card, whose
+    # artist line is set in spaced capitals under the song title.
+    spacing: float = 0.0
 
 
 # --- Style tiers (single source of truth, mirrored by pipeline) ---------
@@ -118,24 +121,59 @@ _FADE_DURATIONS_S = {"fade": 0.15, "fade_slow": 0.30}
 # equalize the rendered cap-height to the MONTSERRAT reference (the historical
 # default look), so a given size setting looks the same across every font.
 #
-# Measured empirically on the PROD libass build: rendered cap-height (white-
-# glyph bbox) of an all-caps line at \fs110, factor = h_montserrat / h_font.
-# To regenerate after changing a font file: render fonts/<f>.ttf via
-# build_ass + the libass `subtitles` filter at \fs110 and measure the glyph
-# height; divide Montserrat's height by the font's. (Done on staging via the
-# api service; see PR notes.) NOTE: this is libass-specific — the moviepy/
-# ImageMagick fallback renders at natural cap-height (no metric scaling), so
-# it deliberately does NOT apply this factor.
-_FONT_SIZE_NORM = {
-    "montserrat": 1.0,    # reference
-    "poppins": 1.159,     # h44 → 51 (the reported "muy chiquita" font)
-    "oswald": 0.962,      # h53 → 51
-    "anton": 0.927,       # h55 → 51
-    "jost": 0.911,        # h56 → 51
-    "roboto": 0.85,       # h60 → 51
-    "bebas neue": 0.85,   # h60 → 51
-    "outfit": 0.810,      # h63 → 51
+# Measured cap-height in px of an all-caps line at \\fs110 on the PROD libass
+# build (white-glyph bbox). The normalization factor is
+# cap(Montserrat) / cap(font), so every family lands on the same cap-height.
+# These pixel heights are the measurement; the factors below are derived
+# from them and must not be hand-tuned. To regenerate after changing a font
+# file: render fonts/<f>.ttf via build_ass + the libass `subtitles` filter
+# at \\fs110 and measure the glyph height. NOTE: this is libass-specific —
+# the moviepy/ImageMagick fallback renders at natural cap-height (no metric
+# scaling), so it deliberately does NOT apply this factor.
+_MEASURED_CAP_PX_AT_FS110 = {
+    "montserrat": 51,     # reference
+    "poppins": 44,        # the reported "muy chiquita" font
+    "oswald": 53,
+    "anton": 55,
+    "jost": 56,
+    "roboto": 60,
+    "bebas neue": 60,
+    "outfit": 63,
 }
+_CAP_REFERENCE_PX = _MEASURED_CAP_PX_AT_FS110["montserrat"]
+
+
+def _norm_from_measured_cap(cap_px: int) -> float:
+    """Font-size factor that equalizes `cap_px` (at \\fs110) to Montserrat."""
+    if cap_px <= 0:
+        return 1.0
+    if cap_px == _CAP_REFERENCE_PX:
+        return 1.0
+    return round(_CAP_REFERENCE_PX / float(cap_px), 3)
+
+
+_FONT_SIZE_NORM = {
+    family: _norm_from_measured_cap(cap_px)
+    for family, cap_px in _MEASURED_CAP_PX_AT_FS110.items()
+}
+
+
+def measured_cap_height_px(family: str, font_px: float) -> float | None:
+    """Cap height in px for a tier font at `font_px`, from the measured
+    \\fs110 table. Unknown families return None (they are not silently
+    treated as Montserrat). Secondary words pass their own \\fs."""
+    if not family:
+        return None
+    cap = _MEASURED_CAP_PX_AT_FS110.get(family.strip().lower())
+    if not cap:
+        return None
+    try:
+        px = float(font_px)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(px) or px <= 0:
+        return None
+    return px * (cap / 110.0)
 
 
 def font_size_factor(family: str) -> float:
@@ -434,6 +472,10 @@ def title_card_layout(template: str, has_long_intro: bool, *,
     }
 
 
+COMPACT_TITLE_GROW = 1.5    # lyric-look card: 50 % larger
+COMPACT_TITLE_GAP = 0.55    # gap between artist and song, x the song's cap height
+
+
 def title_card_lines(
     artist: str,
     song: str,
@@ -455,6 +497,14 @@ def title_card_lines(
     # historical behaviour preserved exactly. Threaded from the wizard's
     # "Partir en 2 líneas" control via render_params.title_song_break.
     song_lines: list[str] | None = None,
+    # Poster composition (videos without a look, Tomás 26-nov): the song
+    # title leads in capitals at the large size and the artist sits under it,
+    # smaller, in spaced capitals — the same hierarchy as the poster
+    # thumbnail (thumbnail_poster). False keeps the artist-over-song card.
+    poster: bool = False,
+    # Lyric-look card (Tomás, 26-nov): a bit larger, with the song tucked
+    # right under the artist instead of floating a line away from it.
+    compact: bool = False,
 ) -> list[AssLine]:
     """Build the artist/song title-card overlay as ASS lines, mirroring the
     moviepy title card (pipeline.generate_lyric_video) so the look matches
@@ -493,8 +543,9 @@ def title_card_lines(
     # length → sizes/alignment/anchor/width/opacity. Shared with the moviepy
     # fallback via title_card_layout so the two engines stay in lockstep.
     L = title_card_layout(template, has_long_intro, size_multiplier=size_multiplier)
-    artist_size = max(L["floor_artist"], int(round(L["artist_base"] * text_scale)))
-    title_size = max(L["floor_title"], int(round(L["title_base"] * text_scale)))
+    grow = COMPACT_TITLE_GROW if compact else 1.0
+    artist_size = max(L["floor_artist"], int(round(L["artist_base"] * text_scale * grow)))
+    title_size = max(L["floor_title"], int(round(L["title_base"] * text_scale * grow)))
     alignment = L["alignment"]
     op_artist, op_song = L["op_artist"], L["op_song"]
     card_w_frac = L["card_w_frac"]
@@ -519,8 +570,18 @@ def title_card_lines(
     max_w = width * card_w_frac
 
     def _fit(text: str, base: int, font_path):
+        limit = max_w
+        if compact and font_path:
+            # fit_title_text measures with PIL at `base` em, but libass sizes
+            # \fs by the face's ascent+descent: wide display faces (Bungee)
+            # were shrunk though they fit. Convert to libass pixels.
+            try:
+                import lyric_looks as _L
+                limit = max_w / max(0.2, _L._em_per_fs(font_path))
+            except Exception:
+                limit = max_w
         return fit_title_text(
-            text, font_path, base, max_w, max(16, int(round(base * 0.62))),
+            text, font_path, base, limit, max(16, int(round(base * 0.62))),
         )
 
     # Stack the present lines and compute each one's vertical CENTER as a
@@ -570,10 +631,64 @@ def title_card_lines(
     if not stack:
         return []
 
+    spacings = [0.0] * len(stack)
+    if poster:
+        stack, spacings = [], []
+        if song_d:
+            manual = [unicodedata.normalize("NFC", (x or "").strip()).upper()
+                      for x in (song_lines or [])]
+            manual = [x for x in manual if x]
+            if len(manual) >= 2:
+                fitted, size_min = [], artist_size
+                for part in manual:
+                    part_lines, part_size = _fit(part, artist_size, lyric_font_path)
+                    fitted.extend(part_lines)
+                    size_min = min(size_min, part_size)
+                stack.append(("\n".join(fitted), size_min, lyric_font_family,
+                              True, op_artist, len(fitted)))
+            else:
+                s_lines, s_size = _fit(song_d.upper(), artist_size, lyric_font_path)
+                stack.append(("\n".join(s_lines), s_size, lyric_font_family,
+                              True, op_artist, len(s_lines)))
+            spacings.append(0.0)
+        if artist_u:
+            a_base = max(L["floor_title"], int(round(title_size * 0.72)))
+            # Leave room for the letter spacing the measurement doesn't see.
+            a_lines, a_size = fit_title_text(
+                artist_u, artist_font_path, a_base, max_w * 0.72,
+                max(14, int(round(a_base * 0.62))),
+            )
+            stack.append(("\n".join(a_lines), a_size, artist_font_family,
+                          True, op_song, len(a_lines)))
+            spacings.append(round(a_size * 0.14, 1))
+
     line_hs = [1.2 * size * nlines for _, size, _, _, _, nlines in stack]
     gap = 8.0
+    ink = None
+    if compact and len(stack) == 2:
+        # Lay the rows out by the letters' real height, not the font's line
+        # box: display faces (Bungee, Metal Mania…) carry so much air that
+        # the song floated a whole line away from the artist.
+        try:
+            import lyric_looks as _L
+            # The stack is artist→song, or song→artist when poster=True.
+            paths = ([lyric_font_path, artist_font_path] if poster
+                     else [artist_font_path, lyric_font_path])
+            if all(paths):
+                ink = []
+                for (_t, size, _f, _b, _o, nlines), path in zip(stack, paths):
+                    cap = _L.cap_per_fs(path) * size
+                    asc = _L._asc_ratio(path) * size
+                    ink.append((cap * nlines + 0.45 * size * (nlines - 1), cap, asc, size))
+        except Exception:  # metrics unavailable → historical spacing
+            ink = None
     total_h = sum(line_hs) + gap * (len(stack) - 1)
 
+    if ink is not None:
+        # Gap scales with the smaller (second) row's cap height.
+        gap = COMPACT_TITLE_GAP * ink[1][1]
+        line_hs = [h for h, _c, _a, _s in ink]
+        total_h = sum(line_hs) + gap
     anchor = L["anchor"]
     if anchor == "center":
         top = (height - total_h) / 2.0
@@ -590,8 +705,13 @@ def title_card_lines(
     cursor = top
     fade_in_ms = int(round(fade_in * 1000))
     fade_out_ms = int(round(fade_out * 1000))
-    for (txt, size, fam, bold, opacity, _nlines), lh in zip(stack, line_hs):
+    for i_row, ((txt, size, fam, bold, opacity, _nlines), lh, spacing) in enumerate(zip(stack, line_hs, spacings)):
         center_y = cursor + lh / 2.0
+        if ink is not None:
+            # \an5 centres the line box; shift it so the letters' ink is
+            # centred on center_y (same as lyric_looks._cap_center).
+            _h, cap, asc, fsz = ink[i_row]
+            center_y += (cap + (fsz - asc) - asc) / 2.0
         lines.append(AssLine(
             text=txt,
             start_s=START_T,
@@ -604,6 +724,7 @@ def title_card_lines(
             bold=bold,
             alignment=alignment,
             primary_alpha=_opacity_to_alpha(opacity),
+            spacing=spacing,
         ))
         cursor += lh + gap
     return lines
@@ -680,6 +801,28 @@ def _strip_for_match(tok: str) -> str:
     return "".join(ch for ch in out if ch.isalnum())
 
 
+def word_timings_with_source(
+    display: str,
+    seg_start: float,
+    seg_end: float,
+    raw_words: list | None,
+) -> tuple[list[dict], str]:
+    """Per-word timing plus where the clock came from.
+
+    The list is exactly what `_word_timings` returns. `source` is:
+
+    - ``aligned`` — the approved words reconstructed the display line
+    - ``synthesized`` — the render invented a clock from token lengths
+    - ``empty`` — nothing to paint, or every aligned word sat outside the
+      line window (a foreign clock; not invented at the line start)
+
+    Callers that only need the clock keep using `_word_timings`. Gate B
+    uses the source so a synthesized clock is visible instead of silent.
+    """
+    timings, source = _resolve_word_timings(display, seg_start, seg_end, raw_words)
+    return timings, source
+
+
 def _word_timings(
     display: str,
     seg_start: float,
@@ -703,9 +846,19 @@ def _word_timings(
     words inside, some outside or zero-length — is a broken alignment,
     not a foreign clock, so it falls through to synthesis and the lyric
     still paints across its own window."""
+    timings, _source = _resolve_word_timings(display, seg_start, seg_end, raw_words)
+    return timings
+
+
+def _resolve_word_timings(
+    display: str,
+    seg_start: float,
+    seg_end: float,
+    raw_words: list | None,
+) -> tuple[list[dict], str]:
     tokens = [t for t in (display or "").split() if t]
     if not tokens:
-        return []
+        return [], "empty"
     seg_start = float(seg_start)
     seg_end = max(seg_start + 1e-6, float(seg_end))
 
@@ -748,10 +901,10 @@ def _word_timings(
                     ok = False
                     break
             if ok:
-                return cand
+                return cand, "aligned"
         if ok and not cand:
             # Every aligned word sits wholly outside this window.
-            return []
+            return [], "empty"
 
     # --- Synthesize: split the window proportional to token length ---------
     weights = [len(t) + 1 for t in tokens]  # +1 so 1-char words still get time
@@ -764,7 +917,7 @@ def _word_timings(
         out.append({"word": tok, "start": cursor, "end": cursor + dur})
         cursor += dur
     out[-1]["end"] = seg_end  # absorb rounding into the last word
-    return out
+    return out, "synthesized"
 
 
 def segments_to_lines(
@@ -1060,6 +1213,8 @@ def build_ass(
             overrides += f"\\an{int(ln.alignment)}"
         if ln.primary_alpha:
             overrides += f"\\1a&H{int(ln.primary_alpha):02X}&"
+        if ln.spacing:
+            overrides += f"\\fsp{_fmt_num(ln.spacing)}"
         if ln.rot:
             # CSS clockwise → ASS \frz is counter-clockwise-positive.
             overrides += f"\\frz{_fmt_num(-ln.rot)}"

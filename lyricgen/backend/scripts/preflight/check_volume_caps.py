@@ -3,7 +3,7 @@
 Verifies the four-layer defence against an accidental Veo bill explosion:
 
   L1. Hardcoded DEFAULT_DAILY_CAP and DEFAULT_MAX_CONCURRENT_JOBS in main.py
-      remain sane (DAILY < 100, CONCURRENT < 25). Drift is silent and costly.
+      remain sane (DAILY <= 500, CONCURRENT < 25). Drift is silent and costly.
 
   L2. The actual UMG admin user has reasonable per-user overrides (or relies
       on defaults). Surfaces if anyone has been bumped to "no cap" by mistake.
@@ -29,7 +29,11 @@ from ._base import Check, CheckResult
 
 
 # Sane bounds — fail if defaults silently drift past these.
-MAX_SANE_DAILY_CAP = 100
+# The daily cap in main.py was raised to 500 on purpose (2026-05-24): the
+# previous default of 50 blocked operator smoke runs. This ceiling is that
+# accepted default, so a further bump still fails the check. The dollar
+# ceiling below still warns when worst-case daily Veo spend exceeds $500.
+MAX_SANE_DAILY_CAP = 500
 MAX_SANE_CONCURRENT_CAP = 25
 WORST_CASE_DAILY_USD_CEILING = 500.0
 
@@ -39,8 +43,16 @@ def _read_main() -> str:
 
 
 def _scrape_int(src: str, name: str) -> int | None:
-    m = re.search(rf"^{re.escape(name)}\s*=\s*(\d+)\b", src, re.MULTILINE)
-    return int(m.group(1)) if m else None
+    """Read a module-level int, including int(os.environ.get(..., "N"))."""
+    literal = re.search(rf"^{re.escape(name)}\s*=\s*(\d+)\b", src, re.MULTILINE)
+    if literal:
+        return int(literal.group(1))
+    from_env = re.search(
+        rf'^{re.escape(name)}\s*=\s*int\(\s*os\.environ\.get\(\s*"[^"]+"\s*,\s*"(\d+)"\s*\)\s*\)',
+        src,
+        re.MULTILINE,
+    )
+    return int(from_env.group(1)) if from_env else None
 
 
 def _enforce_callsite_count(src: str, fn_name: str) -> int:

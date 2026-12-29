@@ -520,6 +520,13 @@ def text_correct_segments(audio_segs: list[dict],
             ja = j[1]
             a, b = _split_pair_segment(s, ref_lines[ja], ref_lines[ja + 1],
                                        _jaccard, _tokens)
+            from asr_overwrite_guard import protect_heard_segment, replacement_disagrees, mean_word_score
+            proposed = f"{a.get('text', '')} {b.get('text', '')}".strip()
+            score = mean_word_score(s)
+            if score is not None and score >= 0.70 and replacement_disagrees(s.get("text"), proposed):
+                out.append(protect_heard_segment(s, {**s, "text": proposed}))
+                last_ref = ja + 1
+                continue
             out.append(a); out.append(b)
             n_swapped += 1; n_split += 1
             last_ref = ja + 1
@@ -529,7 +536,8 @@ def text_correct_segments(audio_segs: list[dict],
             if (seg.get("text") or "").strip() != ref_lines[j]:
                 n_swapped += 1
             seg["text"] = ref_lines[j]
-            out.append(seg)
+            from asr_overwrite_guard import protect_heard_segment
+            out.append(protect_heard_segment(s, seg))
             last_ref = j
             continue
         if (s.get("text") or "").strip():
@@ -552,7 +560,8 @@ def text_correct_segments(audio_segs: list[dict],
                 seg = dict(s)
                 seg["text"] = ref_lines[best_j]
                 seg["review"] = True
-                out.append(seg)
+                from asr_overwrite_guard import protect_heard_segment
+                out.append(protect_heard_segment(s, seg))
                 n_recovered += 1
                 continue
             out.append(dict(s))   # ad-lib / unmatched-but-real text → keep as-heard
