@@ -29,7 +29,7 @@ from batch_campaigns import (
     _aware,
     _campaign_or_404,
     _phase,
-    _require_scope,
+    _require_scope_or_grant,
 )
 from database import BatchCampaign, BatchCampaignItem, Job, User, get_db
 
@@ -422,10 +422,14 @@ def campaign_pipeline(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     snapshot = build_pipeline(db, campaign)
     snapshot["can_manage"] = current_user.get("role") == "admin" or campaign.created_by == current_user.get("id")
+    from campaign_review_access import has_reviewer_grant
+    snapshot["can_review"] = bool(
+        snapshot["can_manage"] or has_reviewer_grant(db, campaign.id, current_user.get("id"))
+    )
     from campaign_change_requests import feature_enabled as change_requests_inbox_enabled
     snapshot["is_admin"] = current_user.get("role") == "admin"
     from campaign_change_requests import actions_enabled as change_request_actions_enabled

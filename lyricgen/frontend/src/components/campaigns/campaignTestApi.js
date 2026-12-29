@@ -51,7 +51,7 @@ export function createCampaignApi({ kind = "lyric_video", songs, canManage = tru
     if (path === "/batch/campaigns/c1" && method === "GET") return json(state.campaign);
     if (path === "/batch/campaigns/c1" && method === "PATCH") { Object.assign(state.campaign, body); return json(state.campaign); }
     if (path === "/batch/campaigns/c1/pipeline") {
-      return json({ campaign_id: "c1", kind, total: state.songs.length, active_total: state.songs.length - counts().discarded, counts: counts(), flags: {}, portal_status_available: true, can_manage: canManage, items: state.songs.map((song) => ({ ...song })) });
+      return json({ campaign_id: "c1", kind, total: state.songs.length, active_total: state.songs.length - counts().discarded, counts: counts(), flags: {}, portal_status_available: true, can_manage: canManage, can_review: true, items: state.songs.map((song) => ({ ...song })) });
     }
     if (path === "/batch/campaigns/c1/review-queue") {
       const items = rows();

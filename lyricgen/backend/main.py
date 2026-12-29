@@ -103,7 +103,7 @@ from database import (
     get_deliveries_db, deliveries_added_by, DELIVERIES_DATABASE_URL,
 )
 from jobs import bulk_delete_jobs, create_job, delete_job, get_job, get_all_jobs, update_job
-from campaign_review_access import can_review_campaign_job
+from campaign_review_access import can_review_campaign_job, has_reviewer_grant
 from editor import (
     apply_quality_proposal,
     auto_repair_undo_segments,
@@ -1066,11 +1066,23 @@ def _background_asset_is_available(asset: "BackgroundAsset") -> bool:
     return bool(local_path and os.path.isfile(local_path))
 
 
-def _user_can_use_asset(asset: "BackgroundAsset", current_user: dict) -> bool:
-    """Tenant gate: only platform super-admins bypass asset ownership."""
+def _user_can_use_asset(
+    asset: "BackgroundAsset",
+    current_user: dict,
+    *,
+    allowed_owner_tenant_id: str | None = None,
+) -> bool:
+    """Tenant gate: only platform super-admins bypass asset ownership.
+
+    ``allowed_owner_tenant_id`` is the already-authorized campaign tenant.
+    It lets a granted reviewer use that campaign's library without opening
+    assets that belong to any other tenant.
+    """
     if current_user.get("is_super_admin"):
         return True
     if asset.owner_tenant_id is None:
+        return True
+    if allowed_owner_tenant_id and asset.owner_tenant_id == allowed_owner_tenant_id:
         return True
     return asset.owner_tenant_id == current_user.get("tenant_id")
 
@@ -1239,6 +1251,7 @@ def _resolve_library_background(
     db: Session,
     job_dir: str,
     job_id: str,
+    allowed_owner_tenant_id: str | None = None,
 ):
     """Common library-asset resolver shared by /upload and /generate.
 
@@ -1259,7 +1272,9 @@ def _resolve_library_background(
     )
     if not asset:
         raise HTTPException(status_code=404, detail="Background not found.")
-    if not _user_can_use_asset(asset, current_user):
+    if not _user_can_use_asset(
+        asset, current_user, allowed_owner_tenant_id=allowed_owner_tenant_id,
+    ):
         # Don't reveal whether the asset exists — same response as not found.
         raise HTTPException(status_code=404, detail="Background not found.")
     if not _background_asset_is_available(asset):
@@ -11041,6 +11056,10 @@ async def generate_with_segments(
         # (bug real, staging 2026-08-19: found=True tenant_match=False).
         _is_admin_cross_tenant = bool(job_row and not _tenant_match
                                        and current_user.get("role") == "admin")
+        _is_campaign_reviewer = bool(
+            job_row and not _tenant_match
+            and can_review_campaign_job(db, job_row, current_user)
+        )
         if job_row is not None and job_row.pilot_id:
             # A pilot copy exists to be edited and read back, never rendered.
             # Blocking here covers the money and the deliverables at once.
@@ -11048,7 +11067,7 @@ async def generate_with_segments(
                 status_code=403,
                 detail="Una copia de piloto no genera fondos ni videos.",
             )
-        if not job_row or (not _tenant_match and not _is_admin_cross_tenant):
+        if not job_row or (not _tenant_match and not _is_admin_cross_tenant and not _is_campaign_reviewer):
             # Do not expose whether a foreign job exists, but leave enough
             # forensic signal to distinguish a reaped temporary job from a
             # tenant/session mismatch in production logs.
@@ -11067,7 +11086,7 @@ async def generate_with_segments(
                 status_code=404,
                 content={"code": "job_not_found", "detail": "Job not found."},
             )
-        if _is_admin_cross_tenant:
+        if _is_admin_cross_tenant or _is_campaign_reviewer:
             _audit_cross_tenant_access(db, current_user, job_row, "generate")
         _batch_generation = job_row.workload_class == "batch"
         # State whitelist for /generate. `transcribed_pending` is what the
@@ -11246,11 +11265,21 @@ async def generate_with_segments(
         enable_scenes = False
         animate_image = ""
 
-    _enforce_plan_quota(db, current_user,
+    _quota_user = current_user
+    if reuse and _batch_generation:
+        _quota_job = db.query(Job).filter(Job.job_id == job_id).first()
+        if (
+            _quota_job and _quota_job.campaign_id
+            and has_reviewer_grant(db, _quota_job.campaign_id, current_user["id"])
+        ):
+            _quota_owner = db.query(User).filter(User.id == _quota_job.user_id).first()
+            if _quota_owner is not None:
+                _quota_user = _quota_owner.to_dict()
+    _enforce_plan_quota(db, _quota_user,
                         credits_needed=(scenes_credit_cost()
                                         if enable_scenes and has_scenes_access(current_user)
                                         else 1))
-    _enforce_daily_volume_cap(db, current_user)
+    _enforce_daily_volume_cap(db, _quota_user)
     if not _batch_generation:
         _enforce_tenant_backlog(db, current_user)
     _enforce_disk_capacity()
@@ -11270,7 +11299,14 @@ async def generate_with_segments(
     # source, which IS AI generation, so the auth gate must apply. Art tracks
     # invoke NO AI (deterministic ffmpeg composite), so they never need it.
     _needs_ai_auth = (not art_track) and ((not background_id) or (background_mode == "variation"))
-    if _needs_ai_auth and current_user.get("role") != "admin":
+    _grant_ai = False
+    if reuse and job_id:
+        _grant_job = db.query(Job).filter(Job.job_id == job_id).first()
+        _grant_ai = bool(
+            _grant_job and _grant_job.campaign_id
+            and has_reviewer_grant(db, _grant_job.campaign_id, current_user["id"])
+        )
+    if _needs_ai_auth and current_user.get("role") != "admin" and not _grant_ai:
         user_model = db.query(User).filter(User.id == current_user["id"]).first()
         if user_model and not user_model.ai_authorized:
             raise HTTPException(status_code=403, detail="AI tool usage not authorized. Contact admin for approval.")
@@ -11311,7 +11347,8 @@ async def generate_with_segments(
         _tenant_ok = bool(
             job_row is not None
             and (job_row.tenant_id == current_user["tenant_id"]
-                 or current_user.get("role") == "admin")
+                 or current_user.get("role") == "admin"
+                 or can_review_campaign_job(db, job_row, current_user))
         )
         if (job_row is None
                 or not _tenant_ok
@@ -11591,16 +11628,25 @@ async def generate_with_segments(
     variation_source_r2_key = None
     variation_parent_id = None
     if background_id:
+        _campaign_asset_tenant = None
+        if job_row is not None and can_review_campaign_job(db, job_row, current_user):
+            # The grant was already checked above. Carry the campaign tenant
+            # into asset resolution so a reviewer can render with a background
+            # owned by that campaign, including one uploaded on its creative
+            # endpoint. Unrelated tenant assets stay hidden.
+            _campaign_asset_tenant = job_row.tenant_id
         bg_path, bg_r2_key, variation_source_path, variation_source_r2_key, variation_parent_id = (
             _resolve_library_background(
                 background_id, background_mode, current_user, db, job_dir, job_id,
+                allowed_owner_tenant_id=_campaign_asset_tenant,
             )
         )
     elif background_file and background_file.filename:
         # Valida (magic bytes + tamaño), sube a R2 y persiste
         # bg_r2_key_cached para que edits y /retry preserven el archivo.
         bg_path, bg_r2_key = _save_custom_background(
-            background_file, job_dir, job_id, current_user["tenant_id"],
+            background_file, job_dir, job_id,
+            (job_row.tenant_id if reuse and job_row is not None else current_user["tenant_id"]),
         )
 
     _font_scale_gen = 1.0
@@ -11881,12 +11927,13 @@ def status(
     )
     qc_job_model = None
     if needs_live_qc_gate:
-        qc_job_query = db.query(Job).filter(Job.job_id == job_id)
-        if current_user.get("role") != "admin":
-            qc_job_query = qc_job_query.filter(
-                Job.tenant_id == current_user["tenant_id"],
-            )
-        qc_job_model = qc_job_query.first()
+        qc_job_model = db.query(Job).filter(Job.job_id == job_id).first()
+        if qc_job_model is not None and not (
+            current_user.get("role") == "admin"
+            or qc_job_model.tenant_id == current_user["tenant_id"]
+            or can_review_campaign_job(db, qc_job_model, current_user)
+        ):
+            qc_job_model = None
     if qc_job_model is not None:
         from delivery_qc_runtime import delivery_readiness_gate
         live_gate = delivery_readiness_gate(qc_job_model, delivery_qc)
@@ -13331,14 +13378,14 @@ async def approve_job(
     from database import Job as JobModel, AuditLog, EditorVersion, ProductEvent
     from datetime import datetime, timezone
 
-    job_query = db.query(JobModel).filter(JobModel.job_id == job_id)
-    if current_user.get("role") != "admin":
-        job_query = job_query.filter(
-            JobModel.tenant_id == current_user["tenant_id"],
-        )
-    job = job_query.first()
-    if not job:
+    job = db.query(JobModel).filter(JobModel.job_id == job_id).first()
+    if not job or (
+        current_user.get("role") != "admin"
+        and job.tenant_id != current_user["tenant_id"]
+        and not can_review_campaign_job(db, job, current_user)
+    ):
         raise HTTPException(status_code=404, detail="Job not found")
+    job_query = db.query(JobModel).filter(JobModel.job_id == job_id)
 
     # Quota is charged to the job owner's account, not to a platform admin who
     # may be approving cross-tenant. Take the account lock before the job row
@@ -13903,13 +13950,12 @@ async def reject_job(
     from database import Job as JobModel, AuditLog
     from datetime import datetime, timezone
 
-    job_query = db.query(JobModel).filter(JobModel.job_id == job_id)
-    if current_user.get("role") != "admin":
-        job_query = job_query.filter(
-            JobModel.tenant_id == current_user["tenant_id"],
-        )
-    job = job_query.first()
-    if not job:
+    job = db.query(JobModel).filter(JobModel.job_id == job_id).first()
+    if not job or (
+        current_user.get("role") != "admin"
+        and job.tenant_id != current_user["tenant_id"]
+        and not can_review_campaign_job(db, job, current_user)
+    ):
         raise HTTPException(status_code=404, detail="Job not found")
     if job.status != "pending_review":
         raise HTTPException(status_code=400, detail="Job is not pending review")

@@ -240,6 +240,21 @@ def test_editorial_suggestions_never_gate_approval(monkeypatch, configured_mode,
     assert document.current_segments == before
 
 
+def test_agreeing_points_block_approval_only_when_required(monkeypatch):
+    from lyric_review import LyricReviewPending
+
+    db, document, job = _gate_fixture()
+    monkeypatch.delenv("LYRIC_REVIEW_REQUIRE_AGREEING", raising=False)
+    require_resolved(db, document, job)
+    monkeypatch.setenv("LYRIC_REVIEW_REQUIRE_AGREEING", "1")
+    review = review_for_document(db, document, job)
+    assert review["require_agreeing"] is True
+    assert review["required_count"] == 1
+    with pytest.raises(LyricReviewPending) as pending:
+        require_resolved(db, document, job)
+    assert pending.value.pending
+
+
 def test_review_can_still_be_disabled(monkeypatch):
     monkeypatch.setenv("LYRIC_REVIEW_MODE", "off")
     db, document, job = _gate_fixture()

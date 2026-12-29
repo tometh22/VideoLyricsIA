@@ -161,6 +161,14 @@ describe("translateBackendError", () => {
     );
     expect(revision.reason).toBe("conflict");
     expect(revision.message).toBeNull();
+
+    const pending = campaignApprovalFailure(
+      { status: 409 },
+      { detail: { code: "lyric_review_pending", message: "Quedan 2 puntos", lyric_review: { items: [{ id: "m" }] } } },
+      () => null,
+    );
+    expect(pending.reason).toBe("lyric_review_pending");
+    expect(pending.lyricReview.items).toHaveLength(1);
   });
 });
 

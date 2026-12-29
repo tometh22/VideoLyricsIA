@@ -11,7 +11,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from auth import get_current_user
-from batch_campaigns import _aware, _campaign_or_404, _require_scope
+from batch_campaigns import _aware, _campaign_or_404, _require_scope_or_grant
 from database import AuditLog, Job, get_db
 
 router = APIRouter(prefix="/batch/activity", tags=["campaigns"])
@@ -26,7 +26,7 @@ def day_bounds(day):
 
 
 def collect(db, user, day):
-    _require_scope(user)
+    _require_scope_or_grant(user)
     start, end = day_bounds(day)
     job_key = AuditLog.detail["job_id"].as_string()
     # Project only IDs/timestamps: audit details can contain entire lyrics.

@@ -57,7 +57,7 @@ import VersionHistory from "./VersionHistory";
 import WrapWarningDialog from "./WrapWarningDialog";
 import QualityProposalPanel from "./QualityProposalPanel";
 import LyricReviewPanel from "./LyricReviewPanel";
-import { applyReviewItem, dismissReviewItem, validItems } from "../lib/lyricReview";
+import { applyReviewItem, dismissReviewItem, requiredItemsForScope, validItems } from "../lib/lyricReview";
 import { findAlertLineIndex } from "../lib/heardWords";
 import CompleteReviewerCandidate from "./CompleteReviewerCandidate";
 import LocalGenlyModelCandidate from "./LocalGenlyModelCandidate";
@@ -775,6 +775,11 @@ export default function LyricsEditor({
   disableBeforeUnload = false,
   disableAutosave = false,
   submitLabel = null,
+  // Alcance de la aprobación que va a mandar el servidor: "full" en la
+  // revisión de letra, "none" si el edit no toca la letra, "missing_only"
+  // en un pedido de cambio. El guard de puntos pendientes sigue ese alcance.
+  lyricReviewScope = "full",
+  resolveLyricReviewScope = null,
   requireLineReview = false,
   preferApprovedVersion = false,
   // Optional audio peak envelope for the timeline waveform, fetched by the
@@ -3145,6 +3150,11 @@ export default function LyricsEditor({
     lyricReviewMode === "off" ? []
       : validItems(lyricReview?.items).filter((item) => !reviewResolvedIds.has(item.id))
   ), [lyricReview, lyricReviewMode, reviewResolvedIds]);
+  const pendingRequiredReviewItems = useMemo(
+    () => requiredItemsForScope(pendingReviewItems, lyricReviewScope),
+    [pendingReviewItems, lyricReviewScope],
+  );
+  const lyricReviewMustDecide = Boolean(lyricReview?.require_agreeing) && pendingRequiredReviewItems.length > 0;
   const lineIdForReviewItem = useCallback((item, segments = editedRef.current) => {
     const occurrence = item?.occurrences?.[0];
     if (!occurrence) return null;
@@ -3158,6 +3168,11 @@ export default function LyricsEditor({
     setReviewActiveSegId(id);
     if (scroll && id != null) rowRefs.current[id]?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }, [lineIdForReviewItem]);
+  const openPendingLyricReview = useCallback(() => {
+    reviewPanelRef.current?.openPending?.();
+    const first = pendingRequiredReviewItems[0] || pendingReviewItems[0];
+    if (first) activateReviewItem(first, { scroll: true });
+  }, [activateReviewItem, pendingRequiredReviewItems, pendingReviewItems]);
   const recordReviewDecision = useCallback((item, decision, next, lineIds = []) => {
     pushEditHistory();
     setEdited(next);
@@ -4635,6 +4650,20 @@ export default function LyricsEditor({
       setLanguageResolutionOpen(true);
       return;
     }
+    const approvalReviewScope = typeof resolveLyricReviewScope === "function"
+      ? resolveLyricReviewScope(approvalSegments)
+      : lyricReviewScope;
+    const approvalRequiredItems = requiredItemsForScope(
+      pendingReviewItems, approvalReviewScope,
+    );
+    if (lyricReview?.require_agreeing && approvalRequiredItems.length > 0) {
+      openPendingLyricReview();
+      toast({
+        message: `Quedan ${approvalRequiredItems.length} ${approvalRequiredItems.length === 1 ? "punto" : "puntos"} de la revisión rápida por decidir. Elegí «Corregir» o «Dejar como está».`,
+        tone: "error",
+      });
+      return;
+    }
     if (editorV2Enabled && (!durableHydrated || durableEditor.loading)) {
       toast({ message: "Estamos cargando la última versión. Esperá un instante para aprobar.", tone: "info" });
       return;
@@ -4849,6 +4878,10 @@ export default function LyricsEditor({
       }
       if (approvalResult?.ok === false) {
         setIsDirty(true);
+        if (approvalResult.reason === "lyric_review_pending") {
+          if (approvalResult.lyricReview) durableEditor.updateDocument({ lyric_review: approvalResult.lyricReview });
+          openPendingLyricReview();
+        }
         toast({
           message: approvalResult.message
             || "No pudimos confirmar todavía. Tus cambios siguen en pantalla y se reintentarán al guardar.",
@@ -5679,6 +5712,7 @@ export default function LyricsEditor({
           canUndo={reviewDecisions.length > 0}
           onActivate={activateReviewItem}
           onOpenOfficial={editorRequest ? openPasteLyrics : null}
+          forceOpen={lyricReviewMustDecide}
         />
       )}
 

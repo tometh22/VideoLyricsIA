@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 import delivery_freshness
 from auth import get_current_user
 from change_request_workflow import latest_overwrite, published_answer, render_state, timestamp
-from batch_campaigns import _aware, _campaign_or_404, _require_scope
+from batch_campaigns import _aware, _campaign_or_404, _require_scope_or_grant
 from campaign_pipeline import _load_items, _load_lineage
 from batch_campaigns import _require_manager
 from database import (
@@ -153,7 +153,7 @@ def campaign_change_requests(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     if not feature_enabled():
         raise HTTPException(status_code=404, detail={"code": "feature_disabled"})
@@ -297,7 +297,7 @@ def campaign_change_request_verification(
     """✔/✘ por punto del pedido contra la letra aprobada de la canción, y
     las reincidencias contra pedidos ya cerrados de la misma entrega."""
     import change_request_verification as crv
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     if not feature_enabled():
         raise HTTPException(status_code=404, detail={"code": "feature_disabled"})
@@ -326,7 +326,7 @@ def resolve_campaign_change_request(
     render or publish anything. The request must belong to this campaign's
     songs AND tenant, otherwise it is reported as not found.
     """
-    _require_scope(current_user)
+    _require_scope_or_grant(current_user)
     campaign = _campaign_or_404(db, campaign_id, current_user)
     if not actions_enabled():
         raise HTTPException(status_code=404, detail={"code": "feature_disabled"})

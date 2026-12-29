@@ -186,11 +186,14 @@ export function translateBackendError(raw, t) {
 
 export function campaignApprovalFailure(response, payload, t) {
   const conflict = isEditorRevisionConflict(response, payload);
+  const detail = payload?.detail;
+  const lyricReviewPending = Boolean(detail && typeof detail === "object" && detail.code === "lyric_review_pending");
   return {
     ok: false,
-    reason: conflict ? "conflict" : `http-${response?.status || 0}`,
+    reason: conflict ? "conflict" : lyricReviewPending ? "lyric_review_pending" : `http-${response?.status || 0}`,
     conflict: conflict ? (payload?.detail || null) : null,
-    message: conflict ? null : translateBackendError(payload?.detail, t),
+    lyricReview: lyricReviewPending ? (detail.lyric_review || null) : null,
+    message: conflict ? null : translateBackendError(detail, t),
   };
 }
 
