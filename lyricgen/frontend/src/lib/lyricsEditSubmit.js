@@ -86,7 +86,7 @@ export function translateBackendError(raw, t) {
     raw === "reference_hypothesis_missing"
     || (raw && typeof raw === "object" && raw.code === "reference_hypothesis_missing")
   ) {
-    return "No encontramos una referencia de audio válida para confirmar esta canción. La revisión quedó guardada; volvé a abrirla y, si continúa, pedí una reparación técnica.";
+    return "No hay una referencia automática ligada a este audio. Revisá todas las líneas contra la canción y volvé a aprobar.";
   }
   if (
     raw === "reference_hypothesis_invalid"
@@ -113,6 +113,13 @@ export function translateBackendError(raw, t) {
   if (editorRevisionConflictDetail(raw) || raw === "editor_revision_conflict") {
     return tr("edit.error_revision_conflict") ||
       "La letra cambió en el servidor mientras editabas. Recargá el editor para traer la última versión y volvé a aplicar tus cambios.";
+  }
+  if (raw && typeof raw === "object" && [
+    "official_lyrics_unresolved",
+    "sensitive_background_unresolved",
+    "override_reason_required",
+  ].includes(raw.code)) {
+    return raw.message || "El control de calidad tiene pendientes. Corregilos, o publicá igual con un motivo.";
   }
   if (raw && typeof raw === "object" && raw.code === "delivery_qc_blocked") {
     return tr("detail.delivery_qc_blocked") ||
@@ -179,11 +186,14 @@ export function translateBackendError(raw, t) {
 
 export function campaignApprovalFailure(response, payload, t) {
   const conflict = isEditorRevisionConflict(response, payload);
+  const detail = payload?.detail;
+  const lyricReviewPending = Boolean(detail && typeof detail === "object" && detail.code === "lyric_review_pending");
   return {
     ok: false,
-    reason: conflict ? "conflict" : `http-${response?.status || 0}`,
+    reason: conflict ? "conflict" : lyricReviewPending ? "lyric_review_pending" : `http-${response?.status || 0}`,
     conflict: conflict ? (payload?.detail || null) : null,
-    message: conflict ? null : translateBackendError(payload?.detail, t),
+    lyricReview: lyricReviewPending ? (detail.lyric_review || null) : null,
+    message: conflict ? null : translateBackendError(detail, t),
   };
 }
 

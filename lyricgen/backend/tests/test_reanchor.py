@@ -94,9 +94,17 @@ def _retimed():
     comes back flagged review. Timings deliberately shifted."""
     return [
         {"start": 0.5, "end": 2.1, "text": "primera linea corregida",
-         "words": [{"word": "primera", "start": 0.5, "end": 1.0, "score": 0.9}]},
+         "words": [
+             {"word": "primera", "start": 0.5, "end": 0.7, "score": 0.9},
+             {"word": "linea", "start": 0.7, "end": 0.85, "score": 0.9},
+             {"word": "corregida", "start": 0.85, "end": 1.0, "score": 0.9},
+         ]},
         {"start": 2.6, "end": 4.1, "text": "segunda linea corregida",
-         "words": [{"word": "segunda", "start": 2.6, "end": 3.0, "score": 0.9}]},
+         "words": [
+             {"word": "segunda", "start": 2.6, "end": 3.0, "score": 0.9},
+             {"word": "linea", "start": 3.0, "end": 3.5, "score": 0.9},
+             {"word": "corregida", "start": 3.5, "end": 4.1, "score": 0.9},
+         ]},
         {"start": 4.7, "end": 6.2, "text": "tercera linea corregida",
          "words": [], "review": True},
         {"start": 6.9, "end": 8.4, "text": "cuarta linea corregida",

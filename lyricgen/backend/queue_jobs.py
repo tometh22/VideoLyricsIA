@@ -1359,13 +1359,39 @@ def ensure_legacy_audio_identity(job_id: str) -> dict | None:
             "audio_sha256": audio_sha256,
             "audio_revision": int(row.audio_revision),
         })
+        from reference_hypothesis import OUTCOME_UNAVAILABLE, install_bound_reference
+        quality, reference_outcome = install_bound_reference(
+            quality,
+            audio_sha256=audio_sha256,
+            audio_revision=int(row.audio_revision or 0),
+            source_version={"installed_by": "legacy_audio_identity"},
+        )
         row.transcription_quality = quality
+        bound_artist = str(row.artist or "")
+        bound_title = str(row.song_title or "")
+        bound_workload = str(row.workload_class or "interactive")
         document = db.query(EditorDocument).filter(
             EditorDocument.job_id == job_id,
         ).with_for_update().first()
         if document is not None:
             document.quality_proposal = None
         db.commit()
+        if reference_outcome == OUTCOME_UNAVAILABLE:
+            try:
+                from reference_generation import enqueue_reference_generation
+                enqueue_reference_generation(
+                    job_id,
+                    audio_sha256=audio_sha256,
+                    audio_revision=int(row.audio_revision or 0),
+                    artist=bound_artist,
+                    title=bound_title,
+                    workload_class=bound_workload,
+                )
+            except Exception:
+                logger.warning(
+                    "Reference generation not queued after audio identity job=%s",
+                    job_id,
+                )
         return {
             "audio_revision": int(row.audio_revision),
             "audio_sha256": audio_sha256,

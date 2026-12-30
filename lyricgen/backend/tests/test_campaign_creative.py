@@ -161,14 +161,44 @@ def test_individual_design_starts_at_zero_without_assignment_and_rejects_stale_r
     assert result["revision"] == 1
     assert persisted.render_overrides["font"] == "poppins-bold"
     assert persisted.render_overrides[creative.ASSIGNMENT]["revision"] == 1
+    assert persisted.render_overrides[creative.ASSIGNMENT]["pinned"] is False
+    assert persisted.render_overrides[creative.ASSIGNMENT]["requirement"] == "creative"
     assert persisted.render_overrides["source_reference"] == {"status": "absent"}
     with pytest.raises(HTTPException) as stale:
         creative.save_individual(campaign.id, item.id,
             creative.IndividualRequest(revision=0, settings={"font": "anton"}), actor, db)
     assert stale.value.status_code == 409
+    assert stale.value.detail["current_revision"] == 1
     assert not db.in_transaction(), "A stale design save must release locks before raising"
     db.rollback(); db.refresh(persisted)
     assert persisted.render_overrides["font"] == "poppins-bold"
+
+
+def test_individual_visual_save_keeps_unassigned_song_eligible_for_delivery_plan(db, setup):
+    import delivery_plan as plan
+    campaign, items, actor = setup
+    campaign.destination_portal = "argentina"
+    item = items[0]
+    item.upload_state = "uploaded"
+    job = Job(job_id=uuid.uuid4().hex[:12], user_id=actor["id"], tenant_id=campaign.tenant_id,
+              campaign_id=campaign.id, campaign_item_id=item.id, workload_class="batch",
+              artist="Artista", filename="unassigned.wav", status="lyrics_approved")
+    db.add(job); db.commit()
+    creative.save_individual(campaign.id, item.id,
+        creative.IndividualRequest(revision=0, settings={"font": "anton", "font_scale": 1.2}), actor, db)
+    db.refresh(item)
+    assignment = item.render_overrides[creative.ASSIGNMENT]
+    assert assignment["pinned"] is False
+    assert plan.assignment_type(creative.effective_settings(campaign, item.render_overrides), assignment) == "unknown"
+    with pytest.raises(HTTPException) as blocked:
+        creative.generation_receipt(db, job, str(assignment["revision"]),
+                                    creative.effective_settings(campaign, item.render_overrides), actor)
+    assert blocked.value.status_code == 409
+    report = plan.collect(db, db, actor, campaign_id=campaign.id)
+    row = next(entry for entry in report["items"] if entry["item_id"] == item.id)
+    assert row["pinned"] is False and row["editable"] is True
+    candidates = [r for r in report["items"] if r["stage"] == "pending" and r["editable"] and not r["pinned"]]
+    assert item.id in {r["item_id"] for r in candidates}
 
 
 def test_lock_and_render_progress_block_bulk(db, setup):

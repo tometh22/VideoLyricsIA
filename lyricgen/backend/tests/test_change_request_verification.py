@@ -284,6 +284,56 @@ def test_a_quoted_approve_button_is_not_a_lyric_line():
     assert result["blocking"] is False
 
 
+def test_slash_separated_quotes_pair_with_their_own_time():
+    """N citas y N tiempos con ' / ' no son N×M. La pareja cruzada falla."""
+    comment = '0:10 "Vení sumate a la ronda" / 0:40 "Que la noche ya empezó"'
+    placed = [
+        seg(10.0, 13.0, "Vení sumate a la ronda"),
+        seg(40.0, 43.0, "Que la noche ya empezó"),
+    ]
+    result = v.verify(comment, placed)
+    assert statuses(result) == [("text", "ok"), ("text", "ok")]
+    assert [p["expected"] for p in result["points"]] == [
+        "Vení sumate a la ronda", "Que la noche ya empezó",
+    ]
+    swapped = [
+        seg(10.0, 13.0, "Que la noche ya empezó"),
+        seg(40.0, 43.0, "Vení sumate a la ronda"),
+    ]
+    bad = v.verify(comment, swapped)
+    assert statuses(bad) == [("text", "fail"), ("text", "fail")]
+    assert {p["reason"] for p in bad["points"]} == {"found_only_elsewhere"}
+
+
+def test_equal_counts_pair_positionally_inside_one_chunk():
+    """Sin ' / ', N citas y N tiempos en el mismo tramo tampoco son N×M."""
+    comment = 'En 0:10 y 0:40 debe decir "Vení sumate a la ronda" y "Que la noche ya empezó"'
+    points = v.extract_points(comment)
+    assert [(p["expected"], p["times"]) for p in points] == [
+        ("Vení sumate a la ronda", [10.0]),
+        ("Que la noche ya empezó", [40.0]),
+    ]
+    placed = [
+        seg(10.0, 13.0, "Vení sumate a la ronda"),
+        seg(40.0, 43.0, "Que la noche ya empezó"),
+    ]
+    assert statuses(v.verify(comment, placed)) == [("text", "ok"), ("text", "ok")]
+    swapped = [
+        seg(10.0, 13.0, "Que la noche ya empezó"),
+        seg(40.0, 43.0, "Vení sumate a la ronda"),
+    ]
+    bad = v.verify(comment, swapped)
+    assert statuses(bad) == [("text", "fail"), ("text", "fail")]
+    assert {p["reason"] for p in bad["points"]} == {"found_only_elsewhere"}
+
+
+def test_a_slash_inside_a_quote_stays_one_phrase():
+    comment = '0:10 debe decir "Rasputin / Hey Jude"'
+    result = v.verify(comment, [seg(10.0, 14.0, "Rasputin / Hey Jude")])
+    assert statuses(result) == [("text", "ok")]
+    assert result["points"][0]["expected"] == "Rasputin / Hey Jude"
+
+
 def test_a_lyric_quoted_inside_a_video_sentence_is_still_lyrics():
     result = v.verify('0:01 en el video: "quiero vivir contigo hoy"', [seg(0.0, 3.0, "quiero vivir contigo hoy")])
     assert statuses(result) == [("text", "ok")]

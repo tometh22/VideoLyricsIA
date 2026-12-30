@@ -13,10 +13,13 @@ El objetivo es 50% Veo y 50% foto fija con efecto. La tabla distingue:
 - canciones en generación;
 - audios cargados pendientes de generar, con o sin fondo asignado.
 
-Los Art Tracks quedan aparte. Los formatos MP4/ProRes/vertical no multiplican
-el conteo. Las variantes son videos distintos; las filas duplicadas de un
-mismo job y portal se deduplican. Los descartados y campañas canceladas no
-entran en las pendientes. Una selección de cuenta corresponde al acumulado
+Los Art Tracks quedan aparte: uno del mismo ISRC no cubre un lyric video.
+Los formatos MP4/ProRes/vertical no multiplican el conteo, y un MP4 sin
+publicación no cuenta como entregado. Una publicación activa de lyric video
+cubre ese job y los originales que reemplazó (la cadena `parent_job_id`);
+una variante más nueva aprobada pero sin publicar sigue contando como
+generada sin entregar. Las filas duplicadas de un mismo job y portal se
+deduplican. Los descartados y campañas canceladas no entran en las pendientes. Una selección de cuenta corresponde al acumulado
 de ese portal: no implica que cada campaña individual quede también 50/50.
 
 El fondo generado sale de `campaign_render_evidence` y, para trabajos

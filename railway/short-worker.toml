@@ -1,4 +1,6 @@
 # Railway Config-as-Code for the latency-sensitive worker fleet.
+# Cold backup only: live production moved to OVH on 2026-12-01. Keep this
+# file deployable so Railway can be stood back up; it is not the live path.
 # Dashboard contract: Root Directory=/lyricgen,
 # Config File=/railway/short-worker.toml, QUEUES=transcription,bg_preview,audio_preview and
 # RAILWAY_SHUTDOWN_TIMEOUT_SECONDS=1200.

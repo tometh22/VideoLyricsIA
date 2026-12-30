@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.1.231] - 2026-12-10
+
+### Fixed
+- La configuración del portal de UMG en el repo apuntaba a la API anterior, que ya no responde; ahora reescribe a la API de producción vigente, igual que el portal publicado.
+- El template del portal vuelve a coincidir con lo publicado: recupera el aviso de «corrección sin publicar» que ya estaba en producción y conserva la pestaña «MúsicaNuestra Lyrics». El build de esta versión es idéntico, byte a byte, a la página en vivo.
+
+## [1.1.230] - 2026-12-10
+
+### Added
+- Canal «MúsicaNuestra» para campañas de lyric videos: se elige al crear la campaña o desde su configuración, y sus entregas se publican en el portal de UMG Argentina con la categoría «MúsicaNuestra Lyrics», en su propia pestaña. Volver a publicar una entrega ya enviada le asigna la categoría del canal de su campaña.
+
+## [1.1.229] - 2026-12-09
+
+### Added
+- «Música Nuestra»: cuatro looks de letra para la campaña MusicaNuestra de UMG Argentina, uno por género (Folklore, Zamba, Cumbia y Cuarteto), sólo con las tres fuentes habilitadas por el cliente (Montserrat, Oswald Bold y Barlow Condensed). La letra se arma palabra por palabra en un bloque grande y centrado, con la palabra clave en el color del género sobre un trazo pintado; cada género tiene su paleta, su entrada y su salida. Se eligen en el wizard, el editor y los grupos de campaña, y las variantes automáticas nunca les cambian fuentes ni colores.
+- La miniatura de estos looks pone el título grande en Barlow Condensed itálica sobre el trazo pintado y el artista chico arriba; la placa de inicio del video usa las mismas fuentes.
+
 ## [1.1.228] - 2026-12-04
 
 - La oferta del piloto de Genly Studio aclara en los tres idiomas que incluye 5 canciones y 20 archivos, con un Canvas de Spotify por canción, a USD 25 por canción.
@@ -9,10 +26,31 @@
 - Genly Platform y Studio tienen páginas públicas en tres idiomas, con una guía de sincronización y una demo original descargable.
 - Los sellos pueden revisar y enviar su consulta desde la web. Las consultas confirmadas y las activaciones de Platform se miden por separado.
 
+## [1.1.226] - 2026-12-01
+
+### Changed
+- Campaign songs without lyrics in the sheet can take their text from LRCLIB under a new gate: the public lyric is used only when its duration is within 5 s of the upload and its words are within 35 % (word edit distance) of what the audio transcription heard; otherwise the audio transcription stays. Validated on 60 unseen approved songs: text errors 12.0 → 10.0 per 100 approved words. Still behind `CAMPAIGN_LRCLIB_CANDIDATE_ENABLED` (off by default); thresholds tunable with `LRCLIB_GATE_MAX_EDIT_RATIO` and `LRCLIB_GATE_MAX_DURATION_DELTA_S`.
+
 ## [1.1.225] - 2026-11-27
 
 ### Fixed
 - El portal UMG muestra cuándo falta publicar una corrección. El panel impide cerrar el pedido contra un corte anterior mientras se prepara su actualización.
+
+## [1.1.224] - 2026-11-26
+
+### Changed
+- Lyric-look title cards are 50 % larger and set the song right under the artist, laid out by the letters' real height so display faces no longer leave a line of air between them.
+
+## [1.1.223] - 2026-11-26
+
+### Changed
+- Videos without a lyric look no longer get the generic cover. The thumbnail is set as a poster in the video's own font, and the opening title card leads with the song title in capitals and the artist below it in spaced capitals, in the video's font instead of Montserrat ExtraBold. The wizard's title preview mirrors it.
+
+## [1.1.222] - 2026-11-26
+
+### Fixed
+- The editor's lyric preview uses the same recovered word timing as the render for word-by-word looks and karaoke, so edited lines no longer preview words late that the final video shows on time.
+- Lines whose word timing no longer spells their text (a word was changed in the editor) take their timing from the original transcription instead of an even split.
 
 ## [1.1.221] - 2026-11-25
 
@@ -153,6 +191,7 @@
 
 ### Fixed
 - Keep the UMG artist/title catalog to the spellings the client asked for. Remove the accents and articles added as "official spelling" that UMG had been accepting without them (Babasonicos, Tan Bionica, Fito Paez, Leon Gieco, Andres Calamaro, Myriam Hernandez, Victor Jara, Cacho Castaña and others, "Abuelos De La Nada", "Cancion Para Mi Muerte"). They renamed artists the client never asked to change and blocked republishing videos already rendered with the accepted spelling. Client-requested corrections (Charly García, Serú Girán, Los Enanitos Verdes and the song-specific fixes) and corrections learned from new client requests are unchanged.
+
 ## [1.1.180] - 2026-11-18
 
 ### Fixed
@@ -1693,30 +1732,6 @@ the hotfixes that existed only there are now in staging, ported by hand (a plain
 
 ## [1.1.45] - 2026-09-15
 
-### Fixed
-
-- Give the operator a timing instead of "No se pudo re-sincronizar" when every
-  aligner declines a legitimately hard recording. Staging job `18dc85ecd8d6`
-  ("Navidad de Aimogasta", 2026-09-15): the pasted 40-line official lyric was
-  rejected by local CTC (median word score 0.29 < 0.30), by the hosted
-  aligner, and by Whisper-DP (23 of 40 lines guessed by interpolation), so
-  the operator got a generic failure and neither the text nor the timing was
-  saved. Replaying the declined CTC candidate against an independent aligner
-  confirmed the 0.30 floor was right — 23 of its 40 lines were off by more
-  than 0.5 s and one run landed 13-18 s late — so the cascade gained a fourth,
-  genuinely independent stage instead of a looser threshold: local Whisper
-  **forced** alignment (stable-ts), which constrains the decoder to the
-  operator's text, runs on CPU in ~5 s, costs nothing per call and
-  interpolates no line. On that job it timed all 40 lines with zero crammed
-  lines and flagged the 10 least confident for review. It runs only after the
-  three existing engines have declined, and every shared guard still applies:
-  the same `_safe_alignment` verdict, the same crammed-line guard, the same
-  fail-closed ending. Two negative controls over the same audio still decline
-  — another song's lyric (Color Esperanza) and the same lyric duplicated to
-  80 lines. Kill switch: `ANCHOR_LOCAL_ALIGN_ENABLED=0`.
-
-## [1.1.45] - 2026-09-15
-
 ### Added
 
 - Audit what the portal promises, once a day, in the reaper's single-runner
@@ -2088,6 +2103,7 @@ the hotfixes that existed only there are now in staging, ported by hand (a plain
   do not silently repair timing or permit a proposal to introduce overlaps.
 - Discard stale word timestamps when reviewer suggestions replace text, matching
   the isolated candidate and preserving the need to validate its new word timing.
+
 ## [1.1.11] - 2026-09-10
 
 ### Added
@@ -2138,6 +2154,13 @@ the hotfixes that existed only there are now in staging, ported by hand (a plain
 - Recoverable campaign discard with reason, actor, timestamp, original status and append-only audit events. Discarded songs stay out of pending review and retain audio and drafts.
 
 
+## [1.1.7] - 2026-09-09
+
+### Added
+
+- Add parallel Art Track campaigns for up to 500 audio+cover pairs, with resumable uploads, deterministic/manual association, mandatory human review and durable bulk delivery operations.
+- Persist delivery destination with `Delivery.portal_id` and isolate Argentina/Chile portal listings, tokens and publish operations.
+
 ## [1.1.6] - 2026-09-09
 
 ### Fixed
@@ -2152,13 +2175,6 @@ the hotfixes that existed only there are now in staging, ported by hand (a plain
   Version 1.1.5 was reserved for that fix but was not separately released.
 - Isolate Playwright's Ubuntu dependency setup from the unrelated Google Chrome
   APT feed, whose inconsistent package index blocked CI; retain all browser gates.
-
-## [1.1.7] - 2026-09-09
-
-### Added
-
-- Add parallel Art Track campaigns for up to 500 audio+cover pairs, with resumable uploads, deterministic/manual association, mandatory human review and durable bulk delivery operations.
-- Persist delivery destination with `Delivery.portal_id` and isolate Argentina/Chile portal listings, tokens and publish operations.
 
 ## [1.1.4] - 2026-09-09
 
@@ -2327,3 +2343,4 @@ New environment flags, all default OFF except where noted:
 | `REPLICATE_API_TOKEN` | — | Required for any of the above Replicate engines |
 
 [1.0.0]: https://github.com/tometh22/VideoLyricsIA/releases/tag/v1.0.0
+

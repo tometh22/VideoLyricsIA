@@ -128,6 +128,41 @@ def test_keyword_layout_puts_small_lead_over_big_key():
     assert "TUMBADO EN UN\\N" in line and key_fs > 2 * lead_fs
 
 
+@pytest.mark.parametrize(("width", "height", "font_scale"), [
+    (1920, 1080, 1.5),   # operator size slider: the brush key word exceeds the safe width
+    (1080, 1920, 1.0),   # same type size on a vertical short, so the word is wider than the frame
+])
+def test_build_layout_shrinks_a_long_hyphenated_keyword_inside_safe_margins(
+    width, height, font_scale,
+):
+    word = "READY-DY-DY-DY-DY-DY?"
+    segs = [{"text": f"hoy estoy {word}", "start": 1.0, "end": 4.0}]
+    look = L.LOOKS["pincel"]
+    doc = L.build_look_ass(segs, look, width=width, height=height, duration=5.0,
+                           font_scale=font_scale)
+    events = [d for d in _dialogues(doc) if word in d]
+    assert len(events) == 1
+    fs = int(re.search(r"\\fs(\d+)", events[0]).group(1))
+    pos = re.search(r"\\pos\((-?\d+),", events[0])
+    assert pos, events[0][:160]
+    px = int(pos.group(1))
+    measure = L._Measure(L.font_path(look))
+    ink = measure.width(word, fs)
+    safe = width * (0.84 - 2 * abs(look.stagger))
+    assert ink <= safe + 1
+    assert px - ink / 2 >= (width - safe) / 2 - 2
+    assert px + ink / 2 <= (width + safe) / 2 + 2
+    # A short key word keeps the unfitted size. At that size this keyword
+    # does not fit, which is what used to clip it at the frame edges.
+    short = L.build_look_ass(SEGS[:1], look, width=width, height=height,
+                             duration=4.0, font_scale=font_scale)
+    short_fs = int(re.search(
+        r"\\fs(\d+)", [d for d in _dialogues(short) if "CALLEJ" in d][0],
+    ).group(1))
+    assert fs < short_fs
+    assert measure.width(word, short_fs) > safe
+
+
 def test_build_layout_lands_each_word_at_its_sung_time_without_overlap():
     doc = L.build_look_ass(SEGS[:1], L.LOOKS["pincel"], width=1920, height=1080,
                            duration=4.0)

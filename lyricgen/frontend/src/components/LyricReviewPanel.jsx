@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { diffTokens, punctuationDiff } from "../lib/lyricReview";
 
 const GUIDE = [
@@ -105,7 +105,7 @@ const link = "rounded px-1 text-ink-secondary transition-colors hover:text-white
 const suggestionTitle = (item) => item.kind === "heard_different" ? "Posible diferencia"
   : item.kind === "missing" ? "Posible texto faltante" : item.title;
 
-function ActiveCard({ item, failed, playing, onPlay, onApply, onDismiss, onEdit }) {
+function ActiveCard({ item, failed, playing, onPlay, onApply, onDismiss, onEdit, mustDecide = false }) {
   const occurrence = item.occurrences[0];
   const count = item.occurrences.length;
   return (
@@ -115,7 +115,7 @@ function ActiveCard({ item, failed, playing, onPlay, onApply, onDismiss, onEdit 
     >
       <div className="flex items-center gap-2 text-xs">
         <span className="font-medium text-white/90">{suggestionTitle(item)}</span>
-        <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] text-ink-secondary">Opcional</span>
+        <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] text-ink-secondary">{mustDecide && item.required ? "Hay que decidir" : "Opcional"}</span>
         {count > 1 && <span className="text-white/50">· {count} lugares, se corrigen juntos</span>}
         <button type="button" onClick={() => onPlay(item)}
           className="ml-auto inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.06] px-2.5 font-medium tabular-nums text-white transition-colors hover:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-light"
@@ -134,10 +134,10 @@ function ActiveCard({ item, failed, playing, onPlay, onApply, onDismiss, onEdit 
         <button type="button" onClick={() => (item.listen ? onPlay(item) : onApply(item))}
           className="inline-flex h-10 items-center rounded-button bg-brand px-4 text-sm font-semibold text-white shadow-lg shadow-brand/20 transition-colors hover:bg-brand-light focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 sm:h-9">
           {item.listen && <Icon path={playing ? STOP : PLAY} className="mr-1.5 h-3 w-3" />}
-          {item.listen ? (playing ? "Detener" : "Escuchar") : "Aplicar sugerencia"}<Kbd dark>Enter</Kbd>
+          {item.listen ? (playing ? "Detener" : "Escuchar") : (mustDecide && item.required ? "Corregir" : "Aplicar sugerencia")}<Kbd dark>Enter</Kbd>
         </button>
         <button type="button" onClick={() => onDismiss(item)} className={ghost}>
-          Conservar mi letra<Kbd>⌫</Kbd>
+          {mustDecide && item.required ? "Dejar como está" : "Conservar mi letra"}<Kbd>⌫</Kbd>
         </button>
         {(item.alternatives || []).slice(0, 3).map((alt, k) => (
           <button key={`${alt.label || alt.replace}-${k}`} type="button" onClick={() => onApply(item, alt)}
@@ -153,7 +153,7 @@ function ActiveCard({ item, failed, playing, onPlay, onApply, onDismiss, onEdit 
   );
 }
 
-function QueueRow({ item, onSelect }) {
+function QueueRow({ item, onSelect, mustDecide = false }) {
   const occurrence = item.occurrences[0];
   return (
     <li>
@@ -163,7 +163,7 @@ function QueueRow({ item, onSelect }) {
         <span className="shrink-0 text-white/80">{suggestionTitle(item)}</span>
         <span className="min-w-0 flex-1 truncate text-white/50">{item.listen ? occurrence.before : occurrence.after || occurrence.before}</span>
         {item.occurrences.length > 1 && <span className="shrink-0 tabular-nums text-white/50">×{item.occurrences.length}</span>}
-        <span className="shrink-0 text-[10px] text-white/50">opcional</span>
+        <span className="shrink-0 text-[10px] text-white/50">{mustDecide && item.required ? "pendiente" : "opcional"}</span>
       </button>
     </li>
   );
@@ -201,13 +201,29 @@ function Help({ compared }) {
 const LyricReviewPanel = forwardRef(function LyricReviewPanel({
   review, items, failedIds, decidedCount = 0, status = "", playingId, autoPlay = true,
   onToggleAutoPlay, onPlay, onApply, onDismiss, onEdit, onUndo, canUndo = false,
-  onActivate, onOpenOfficial, hasLyrics = true,
+  onActivate, onOpenOfficial, hasLyrics = true, forceOpen = false,
 }, ref) {
-  const [showSuggestions, setShowSuggestions] = useState(false);
+  const requiredPending = items.some((item) => item.required);
+  const mustDecide = Boolean(forceOpen || review?.require_agreeing) && requiredPending;
+  const [showSuggestions, setShowSuggestions] = useState(mustDecide);
   const [showHelp, setShowHelp] = useState(false);
   const [activeId, setActiveId] = useState(null);
   const userMoved = useRef(false);
   const lastAction = useRef(0);
+  const sectionRef = useRef(null);
+
+  useImperativeHandle(ref, () => ({
+    focus: (opts) => sectionRef.current?.focus?.(opts),
+    openPending: () => {
+      setShowSuggestions(true);
+      sectionRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+      sectionRef.current?.focus?.({ preventScroll: true });
+    },
+  }), []);
+
+  useEffect(() => {
+    if (mustDecide) setShowSuggestions(true);
+  }, [mustDecide]);
 
   const visible = useMemo(
     () => (showSuggestions ? items : []),
@@ -293,13 +309,15 @@ const LyricReviewPanel = forwardRef(function LyricReviewPanel({
     ? "No hay letra para revisar"
     : allClear
       ? "Sin sugerencias pendientes"
-      : `${items.length} ${items.length === 1 ? "sugerencia opcional" : "sugerencias opcionales"}`;
+      : mustDecide
+        ? `${items.filter((item) => item.required).length} ${items.filter((item) => item.required).length === 1 ? "punto por decidir" : "puntos por decidir"}`
+        : `${items.length} ${items.length === 1 ? "sugerencia opcional" : "sugerencias opcionales"}`;
   const total = decidedCount + items.length;
   const progress = total > 0 ? Math.round((decidedCount / total) * 100) : 100;
 
   return (
     <section
-      ref={ref}
+      ref={sectionRef}
       tabIndex={-1}
       onKeyDown={handleKeyDown}
       data-testid="lyric-review-panel"
@@ -343,7 +361,9 @@ const LyricReviewPanel = forwardRef(function LyricReviewPanel({
       </header>
 
       {hasLyrics && <p className="mx-4 mt-2 text-xs text-ink-secondary">
-        Las sugerencias pueden equivocarse. Podés aprobar con tu letra actual sin aplicarlas.
+        {mustDecide
+          ? "Hay puntos de la revisión rápida por decidir. Elegí «Corregir» o «Dejar como está» en cada uno antes de aprobar."
+          : "Las sugerencias pueden equivocarse. Podés aprobar con tu letra actual sin aplicarlas."}
       </p>}
       {showHelp && <Help compared={compared} />}
 
@@ -361,7 +381,7 @@ const LyricReviewPanel = forwardRef(function LyricReviewPanel({
 
       {active && (
         <div className="px-3 pt-3">
-          <ActiveCard item={active} failed={failedIds?.has(active.id)} playing={playingId === active.id}
+          <ActiveCard item={active} failed={failedIds?.has(active.id)} playing={playingId === active.id} mustDecide={mustDecide}
             onPlay={onPlay} onApply={(item, alt) => decide(() => onApply(item, alt))}
             onDismiss={(item) => decide(() => onDismiss(item))} onEdit={onEdit} />
         </div>
@@ -369,7 +389,7 @@ const LyricReviewPanel = forwardRef(function LyricReviewPanel({
 
       {queue.length > 0 && (
         <ul className="mt-1.5 max-h-40 space-y-0.5 overflow-y-auto px-2" aria-label="Siguientes puntos">
-          {queue.map((item) => <QueueRow key={item.id} item={item} onSelect={select} />)}
+          {queue.map((item) => <QueueRow key={item.id} item={item} onSelect={select} mustDecide={mustDecide} />)}
         </ul>
       )}
 
@@ -387,7 +407,9 @@ const LyricReviewPanel = forwardRef(function LyricReviewPanel({
           )}
           {items.length > 0 && (
             <button type="button" onClick={() => setShowSuggestions((v) => !v)} aria-expanded={showSuggestions} className={link}>
-              {showSuggestions ? "Ocultar sugerencias" : `Ver ${items.length} ${items.length === 1 ? "sugerencia" : "sugerencias"}`}
+              {showSuggestions ? "Ocultar sugerencias" : mustDecide
+                ? `Ver ${items.length} ${items.length === 1 ? "punto pendiente" : "puntos pendientes"}`
+                : `Ver ${items.length} ${items.length === 1 ? "sugerencia" : "sugerencias"}`}
             </button>
           )}
           {onOpenOfficial && (

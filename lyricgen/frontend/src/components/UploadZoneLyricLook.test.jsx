@@ -118,6 +118,7 @@ describe("paso 4: picker de looks", () => {
       "cinetico", "neon", "chat", "cuaderno", "bloque", "arco", "perspectiva", "escalera", "una_por_una", "ventana",
       "duotono", "romantico", "degrade", "y2k",
       "golpe", "recorte", "diptico", "diario", "nube", "puntada",
+      "mn_folklore", "mn_zamba", "mn_cumbia", "mn_cuarteto",
     ]);
     // Cada tarjeta trae su miniatura (fondo + demo) y su descripción.
     for (const card of cards) {

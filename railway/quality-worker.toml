@@ -1,4 +1,6 @@
 # Railway Config-as-Code for the isolated transcription-quality worker.
+# Cold backup only: live production moved to OVH on 2026-12-01. Keep this
+# file deployable so Railway can be stood back up; it is not the live path.
 # Dashboard contract: Root Directory=/lyricgen,
 # Config File=/railway/quality-worker.toml.
 #

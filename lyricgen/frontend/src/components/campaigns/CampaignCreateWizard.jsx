@@ -152,6 +152,7 @@ export default function CampaignCreateWizard({ artTrackAllowed = true, initialPr
             {kind === "art_track" && <option value="artists">Art Tracks Artistas</option>}
             <option value="hitsdesiempre">HitsDeSiempre</option>
             <option value="cancionerorock">CancioneroRock</option>
+            {kind !== "art_track" && <option value="musicanuestra">MúsicaNuestra</option>}
           </select>
         </Field>
         {art && <div>

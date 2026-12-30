@@ -9,8 +9,8 @@ envía `X-Portal-Id` (`argentina` o `chile`) junto con `X-Portal-Token`.
 ### Pestañas por producto en Argentina
 
 Las entregas nuevas guardan `product_category` al publicarse según el canal de
-la campaña: Art Tracks Artistas, HitsDeSiempre Lyrics/Art Tracks y
-CancioneroRock Lyrics/Art Tracks. El portal conserva **Todos los entregables**
+la campaña: Art Tracks Artistas, HitsDeSiempre Lyrics/Art Tracks,
+CancioneroRock Lyrics/Art Tracks y MúsicaNuestra Lyrics. El portal conserva **Todos los entregables**
 y **Otros videos** para versiones históricas sin canal. Chile conserva la
 división vigente. La categoría es un snapshot de la entrega; no se infiere del
 título, artista o archivo.

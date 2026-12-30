@@ -959,7 +959,7 @@ def main() -> int:
         "--api-base",
         default=os.environ.get(
             "STAGING_API_BASE",
-            os.environ.get("STAGING_API_URL", "https://api-staging-9b82.up.railway.app"),
+            os.environ.get("STAGING_API_URL", "https://api-staging.genly.pro"),
         ),
     )
     parser.add_argument(

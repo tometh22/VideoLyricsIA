@@ -103,7 +103,7 @@ from database import (
     get_deliveries_db, deliveries_added_by, DELIVERIES_DATABASE_URL,
 )
 from jobs import bulk_delete_jobs, create_job, delete_job, get_job, get_all_jobs, update_job
-from campaign_review_access import can_review_campaign_job
+from campaign_review_access import can_review_campaign_job, has_reviewer_grant
 from editor import (
     apply_quality_proposal,
     auto_repair_undo_segments,
@@ -114,8 +114,11 @@ from editor import (
     get_version,
     get_or_create_document,
     list_versions,
+    lyric_rerender_needed,
     normalize_segments,
     release_lock,
+    render_relevant_lyric_changed,
+    rendered_lyric_segments,
     restore_version,
     resolve_conflict,
     save_document,
@@ -1063,11 +1066,23 @@ def _background_asset_is_available(asset: "BackgroundAsset") -> bool:
     return bool(local_path and os.path.isfile(local_path))
 
 
-def _user_can_use_asset(asset: "BackgroundAsset", current_user: dict) -> bool:
-    """Tenant gate: only platform super-admins bypass asset ownership."""
+def _user_can_use_asset(
+    asset: "BackgroundAsset",
+    current_user: dict,
+    *,
+    allowed_owner_tenant_id: str | None = None,
+) -> bool:
+    """Tenant gate: only platform super-admins bypass asset ownership.
+
+    ``allowed_owner_tenant_id`` is the already-authorized campaign tenant.
+    It lets a granted reviewer use that campaign's library without opening
+    assets that belong to any other tenant.
+    """
     if current_user.get("is_super_admin"):
         return True
     if asset.owner_tenant_id is None:
+        return True
+    if allowed_owner_tenant_id and asset.owner_tenant_id == allowed_owner_tenant_id:
         return True
     return asset.owner_tenant_id == current_user.get("tenant_id")
 
@@ -1236,6 +1251,7 @@ def _resolve_library_background(
     db: Session,
     job_dir: str,
     job_id: str,
+    allowed_owner_tenant_id: str | None = None,
 ):
     """Common library-asset resolver shared by /upload and /generate.
 
@@ -1256,7 +1272,9 @@ def _resolve_library_background(
     )
     if not asset:
         raise HTTPException(status_code=404, detail="Background not found.")
-    if not _user_can_use_asset(asset, current_user):
+    if not _user_can_use_asset(
+        asset, current_user, allowed_owner_tenant_id=allowed_owner_tenant_id,
+    ):
         # Don't reveal whether the asset exists — same response as not found.
         raise HTTPException(status_code=404, detail="Background not found.")
     if not _background_asset_is_available(asset):
@@ -11038,6 +11056,10 @@ async def generate_with_segments(
         # (bug real, staging 2026-08-19: found=True tenant_match=False).
         _is_admin_cross_tenant = bool(job_row and not _tenant_match
                                        and current_user.get("role") == "admin")
+        _is_campaign_reviewer = bool(
+            job_row and not _tenant_match
+            and can_review_campaign_job(db, job_row, current_user)
+        )
         if job_row is not None and job_row.pilot_id:
             # A pilot copy exists to be edited and read back, never rendered.
             # Blocking here covers the money and the deliverables at once.
@@ -11045,7 +11067,7 @@ async def generate_with_segments(
                 status_code=403,
                 detail="Una copia de piloto no genera fondos ni videos.",
             )
-        if not job_row or (not _tenant_match and not _is_admin_cross_tenant):
+        if not job_row or (not _tenant_match and not _is_admin_cross_tenant and not _is_campaign_reviewer):
             # Do not expose whether a foreign job exists, but leave enough
             # forensic signal to distinguish a reaped temporary job from a
             # tenant/session mismatch in production logs.
@@ -11064,7 +11086,7 @@ async def generate_with_segments(
                 status_code=404,
                 content={"code": "job_not_found", "detail": "Job not found."},
             )
-        if _is_admin_cross_tenant:
+        if _is_admin_cross_tenant or _is_campaign_reviewer:
             _audit_cross_tenant_access(db, current_user, job_row, "generate")
         _batch_generation = job_row.workload_class == "batch"
         # State whitelist for /generate. `transcribed_pending` is what the
@@ -11243,11 +11265,21 @@ async def generate_with_segments(
         enable_scenes = False
         animate_image = ""
 
-    _enforce_plan_quota(db, current_user,
+    _quota_user = current_user
+    if reuse and _batch_generation:
+        _quota_job = db.query(Job).filter(Job.job_id == job_id).first()
+        if (
+            _quota_job and _quota_job.campaign_id
+            and has_reviewer_grant(db, _quota_job.campaign_id, current_user["id"])
+        ):
+            _quota_owner = db.query(User).filter(User.id == _quota_job.user_id).first()
+            if _quota_owner is not None:
+                _quota_user = _quota_owner.to_dict()
+    _enforce_plan_quota(db, _quota_user,
                         credits_needed=(scenes_credit_cost()
                                         if enable_scenes and has_scenes_access(current_user)
                                         else 1))
-    _enforce_daily_volume_cap(db, current_user)
+    _enforce_daily_volume_cap(db, _quota_user)
     if not _batch_generation:
         _enforce_tenant_backlog(db, current_user)
     _enforce_disk_capacity()
@@ -11267,7 +11299,14 @@ async def generate_with_segments(
     # source, which IS AI generation, so the auth gate must apply. Art tracks
     # invoke NO AI (deterministic ffmpeg composite), so they never need it.
     _needs_ai_auth = (not art_track) and ((not background_id) or (background_mode == "variation"))
-    if _needs_ai_auth and current_user.get("role") != "admin":
+    _grant_ai = False
+    if reuse and job_id:
+        _grant_job = db.query(Job).filter(Job.job_id == job_id).first()
+        _grant_ai = bool(
+            _grant_job and _grant_job.campaign_id
+            and has_reviewer_grant(db, _grant_job.campaign_id, current_user["id"])
+        )
+    if _needs_ai_auth and current_user.get("role") != "admin" and not _grant_ai:
         user_model = db.query(User).filter(User.id == current_user["id"]).first()
         if user_model and not user_model.ai_authorized:
             raise HTTPException(status_code=403, detail="AI tool usage not authorized. Contact admin for approval.")
@@ -11308,7 +11347,8 @@ async def generate_with_segments(
         _tenant_ok = bool(
             job_row is not None
             and (job_row.tenant_id == current_user["tenant_id"]
-                 or current_user.get("role") == "admin")
+                 or current_user.get("role") == "admin"
+                 or can_review_campaign_job(db, job_row, current_user))
         )
         if (job_row is None
                 or not _tenant_ok
@@ -11588,16 +11628,25 @@ async def generate_with_segments(
     variation_source_r2_key = None
     variation_parent_id = None
     if background_id:
+        _campaign_asset_tenant = None
+        if job_row is not None and can_review_campaign_job(db, job_row, current_user):
+            # The grant was already checked above. Carry the campaign tenant
+            # into asset resolution so a reviewer can render with a background
+            # owned by that campaign, including one uploaded on its creative
+            # endpoint. Unrelated tenant assets stay hidden.
+            _campaign_asset_tenant = job_row.tenant_id
         bg_path, bg_r2_key, variation_source_path, variation_source_r2_key, variation_parent_id = (
             _resolve_library_background(
                 background_id, background_mode, current_user, db, job_dir, job_id,
+                allowed_owner_tenant_id=_campaign_asset_tenant,
             )
         )
     elif background_file and background_file.filename:
         # Valida (magic bytes + tamaño), sube a R2 y persiste
         # bg_r2_key_cached para que edits y /retry preserven el archivo.
         bg_path, bg_r2_key = _save_custom_background(
-            background_file, job_dir, job_id, current_user["tenant_id"],
+            background_file, job_dir, job_id,
+            (job_row.tenant_id if reuse and job_row is not None else current_user["tenant_id"]),
         )
 
     _font_scale_gen = 1.0
@@ -11878,12 +11927,13 @@ def status(
     )
     qc_job_model = None
     if needs_live_qc_gate:
-        qc_job_query = db.query(Job).filter(Job.job_id == job_id)
-        if current_user.get("role") != "admin":
-            qc_job_query = qc_job_query.filter(
-                Job.tenant_id == current_user["tenant_id"],
-            )
-        qc_job_model = qc_job_query.first()
+        qc_job_model = db.query(Job).filter(Job.job_id == job_id).first()
+        if qc_job_model is not None and not (
+            current_user.get("role") == "admin"
+            or qc_job_model.tenant_id == current_user["tenant_id"]
+            or can_review_campaign_job(db, qc_job_model, current_user)
+        ):
+            qc_job_model = None
     if qc_job_model is not None:
         from delivery_qc_runtime import delivery_readiness_gate
         live_gate = delivery_readiness_gate(qc_job_model, delivery_qc)
@@ -13061,6 +13111,13 @@ class ApproveJobRequest(BaseModel):
     # normal approval flow and always records the reason in the audit log.
     admin_override: bool = False
     override_reason: str = Field(default="", max_length=500)
+    # Official-lyrics enforce: publish anyway, with a mandatory reason that
+    # is stored on the job and in the quality-gate ledger. Does not skip
+    # delivery QC or the language review.
+    lyrics_override: bool = False
+    lyrics_override_reason: str = Field(default="", max_length=1000)
+    background_override: bool = False
+    background_override_reason: str = Field(default="", max_length=1000)
 
 
 class DeliveryQCIssueDecisionRequest(BaseModel):
@@ -13321,14 +13378,14 @@ async def approve_job(
     from database import Job as JobModel, AuditLog, EditorVersion, ProductEvent
     from datetime import datetime, timezone
 
-    job_query = db.query(JobModel).filter(JobModel.job_id == job_id)
-    if current_user.get("role") != "admin":
-        job_query = job_query.filter(
-            JobModel.tenant_id == current_user["tenant_id"],
-        )
-    job = job_query.first()
-    if not job:
+    job = db.query(JobModel).filter(JobModel.job_id == job_id).first()
+    if not job or (
+        current_user.get("role") != "admin"
+        and job.tenant_id != current_user["tenant_id"]
+        and not can_review_campaign_job(db, job, current_user)
+    ):
         raise HTTPException(status_code=404, detail="Job not found")
+    job_query = db.query(JobModel).filter(JobModel.job_id == job_id)
 
     # Quota is charged to the job owner's account, not to a platform admin who
     # may be approving cross-tenant. Take the account lock before the job row
@@ -13383,6 +13440,19 @@ async def approve_job(
                     "delivery_qc": _delivery_gate,
                 },
             )
+
+    from quality_gate_lyrics import OfficialLyricsBlocked, enforce_publication, raise_http
+    try:
+        _lyrics_decision = enforce_publication(
+            db, job, current_user,
+            override=bool(body.lyrics_override),
+            override_reason=body.lyrics_override_reason,
+            background_override=bool(body.background_override),
+            background_override_reason=body.background_override_reason,
+            path="approve",
+        )
+    except OfficialLyricsBlocked as exc:
+        raise_http(exc)
 
     # Server-side language/discrepancy gate. Recomputed from persisted segments
     # + reference so an old or hand-rolled client cannot approve output that
@@ -13538,7 +13608,10 @@ async def approve_job(
     except Exception:
         pass
 
-    return {"ok": True, "status": "done", "job_id": job_id}
+    return {
+        "ok": True, "status": "done", "job_id": job_id,
+        "quality_gate_warnings": _lyrics_decision.get("warnings") or [],
+    }
 
 
 def _validate_qc_report_preview(report, expected_report_id):
@@ -13877,13 +13950,12 @@ async def reject_job(
     from database import Job as JobModel, AuditLog
     from datetime import datetime, timezone
 
-    job_query = db.query(JobModel).filter(JobModel.job_id == job_id)
-    if current_user.get("role") != "admin":
-        job_query = job_query.filter(
-            JobModel.tenant_id == current_user["tenant_id"],
-        )
-    job = job_query.first()
-    if not job:
+    job = db.query(JobModel).filter(JobModel.job_id == job_id).first()
+    if not job or (
+        current_user.get("role") != "admin"
+        and job.tenant_id != current_user["tenant_id"]
+        and not can_review_campaign_job(db, job, current_user)
+    ):
         raise HTTPException(status_code=404, detail="Job not found")
     if job.status != "pending_review":
         raise HTTPException(status_code=400, detail="Job is not pending review")
@@ -14261,6 +14333,14 @@ async def restore_audio(
             "value": job.audio_revision,
         }],
     })
+    from reference_hypothesis import OUTCOME_UNAVAILABLE, install_bound_reference
+    quality, reference_outcome = install_bound_reference(
+        quality,
+        audio_sha256=str(audio_sha256 or ""),
+        audio_revision=int(job.audio_revision or 0),
+        source_version={"installed_by": "source_audio_replaced"},
+    )
+    reference_generation_requested = reference_outcome == OUTCOME_UNAVAILABLE
     job.transcription_quality = quality
     from database import EditorDocument
     document = db.query(EditorDocument).filter(
@@ -14299,6 +14379,22 @@ async def restore_audio(
         segments=segment_rows, quality=quality, reason="source_audio_restored",
     )
     db.commit()
+
+    if reference_generation_requested:
+        try:
+            from reference_generation import enqueue_reference_generation
+            enqueue_reference_generation(
+                job_id,
+                audio_sha256=str(audio_sha256 or ""),
+                audio_revision=int(job.audio_revision or 0),
+                artist=str(job.artist or ""),
+                title=str(job.song_title or ""),
+                workload_class=str(job.workload_class or "interactive"),
+            )
+        except Exception:
+            logger.warning(
+                "[RESTORE-AUDIO] reference generation not queued job=%s", job_id,
+            )
 
     try:
         storage.delete_object(f"waveform/{job_id}.json")
@@ -14967,6 +15063,14 @@ async def create_pilot_test_copy(
     test_copy.input_audio_sha256 = source.input_audio_sha256
     test_copy.input_audio_etag = source.input_audio_etag
     test_copy.audio_revision = source.audio_revision
+    from reference_hypothesis import ensure_job_reference
+    source_quality = source.transcription_quality if isinstance(source.transcription_quality, dict) else {}
+    ensure_job_reference(
+        test_copy,
+        donor=source_quality.get("reference_hypothesis"),
+        enqueue=False,
+        source_version={"installed_by": "pilot_test_copy"},
+    )
     test_copy.segments_json = baseline
     test_copy.segments_revision = 0
     test_copy.machine_snapshot_required = False
@@ -16441,6 +16545,8 @@ async def save_segments(
     # cursor / clamp logic referenced the wrong neighbors. Origin: Una
     # Vez Más — Viejas Locas (agus.cafisi, 2026-05-18).
     segs = sorted(segs, key=lambda s: float(s.get("start", 0) or 0))
+    from word_clock import sanitize_segments_words
+    segs = sanitize_segments_words(segs)
 
     # Reconcile the durable document before evaluating OCC so both legacy and
     # Editor 2.0 clients advance one shared monotonic revision.
@@ -16493,6 +16599,45 @@ async def save_segments(
     previous_segments_for_quality = [
         dict(item) for item in (job.segments_json or []) if isinstance(item, dict)
     ]
+    try:
+        normalized_for_render = normalize_segments(segs)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    stored_for_render = (
+        editor_document.current_segments
+        if isinstance(editor_document.current_segments, list)
+        else (job.segments_json or [])
+    )
+    # Clearing "revisar" or regenerating line ids must stick, but it is not
+    # a new cut: do not bump the revision or mark delivery QC stale.
+    if (
+        stored_for_render != normalized_for_render
+        and not render_relevant_lyric_changed(stored_for_render, normalized_for_render)
+    ):
+        try:
+            editor_document, _, _applied = save_document(
+                db, job, editor_document, current_user["id"],
+                current_revision, segs, "draft",
+            )
+        except RuntimeError:
+            db.rollback()
+            return JSONResponse(status_code=409, content={"code": "stale_revision"})
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        touch_user_activity(db, job)
+        db.commit()
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "applied": False,
+            "revision": int(getattr(job, "segments_revision", 0) or editor_document.revision or 0),
+            "count": len(normalized_for_render),
+            "saved_at": (
+                job.last_user_activity_at.isoformat() if job.last_user_activity_at else None
+            ),
+        }
     if job.campaign_id and job.status == "lyrics_approved":
         # Old clients must share the approved-transcript transition with
         # PATCH /editor. In particular an unchanged autosave must not advance
@@ -17928,6 +18073,27 @@ async def upload_edit_custom_background(
     }
 
 
+def _lyric_edit_has_visual_override(body) -> bool:
+    """True when the edit asks to change something besides the lyric lines.
+
+    None means "keep the current render". A present value, even if it matches
+    what is already stored, is an explicit re-render request and must not be
+    dropped just because the lyric text is unchanged.
+    """
+    fields = (
+        "font", "font_scale", "text_case", "frame_format", "text_contrast",
+        "effect", "lyrics_animation", "line_transition", "lyric_look",
+        "lyric_color", "lyric_genre", "lyric_variant", "lyric_font_main",
+        "lyric_font_key", "lyric_alt_color", "lyric_accent_color",
+        "artist", "song_title", "title_template", "title_size",
+        "title_artist_font", "title_song_font", "title_song_break",
+        "background_hint", "background_mode", "movement_style", "genre",
+        "concept", "match_lyrics", "bg_verbatim", "background_id",
+        "custom_background_r2_key",
+    )
+    return any(getattr(body, name, None) is not None for name in fields)
+
+
 @app.post("/edit/{job_id}")
 def request_edit(
     job_id: str,
@@ -18711,6 +18877,33 @@ def request_edit(
                         ),
                     },
                 )
+        if (
+            _approved_editor_version is None
+            and body.edit_type == "lyrics"
+            and not body.change_request_id
+            and not body.delivery_qc_action_ids
+            and not body.animate_image
+            and not _lyric_edit_has_visual_override(body)
+            and not lyric_rerender_needed(
+                _pre_edit_document_segments,
+                normalized_segments,
+                rendered_segments=rendered_lyric_segments(db, job),
+            )
+        ):
+            # Flags and line ids are already on the document. The cut on
+            # screen does not change, so the approved video stays approved.
+            db.commit()
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "ok": True,
+                    "job_id": job_id,
+                    "status": job.status,
+                    "rerender_skipped": True,
+                    "applied": False,
+                    "segments_revision": int(getattr(job, "segments_revision", 0) or 0),
+                },
+            )
 
     edit_params: dict = {
         '_confirmed_segments_revision': int(job.segments_revision or 0),
@@ -19639,6 +19832,56 @@ class RetryJobRequest(BaseModel):
     force_content_validation: bool = Field(default=False)
 
 
+def _retry_cached_background_is_reusable(
+    job,
+    previous_error: str,
+    previous_status: str,
+    *,
+    error_category: str = "",
+    validation_result: dict | None = None,
+) -> bool:
+    """Whether /retry may pass the cached background back into the pipeline.
+
+    A worker death should keep the background the operator already approved.
+    A content rejection must not: the cache is the asset that failed, and
+    reusing it makes Retry repeat the same validation failure. That includes
+    the never-degrade card (``background_attention:content``) and a cache that
+    was only retained with ``recovered_from_unsafe_generation`` — even when
+    the user-facing copy was mislabeled as a provider outage.
+
+    ``error_category`` and ``validation_result`` are the values from before
+    retry clears the row. Reading them off ``job`` afterwards is too late.
+    """
+    if not getattr(job, "bg_r2_key_cached", None):
+        return False
+    err = (previous_error or "").lower()
+    if (
+        "content policy" in err
+        or "guideline 15" in err
+        or previous_status == "validation_failed"
+    ):
+        return False
+    if str(error_category or "") == "background_attention:content":
+        return False
+    validation = validation_result if isinstance(validation_result, dict) else {}
+    if validation.get("recovered_from_unsafe_generation"):
+        return False
+    if validation.get("validation_scope") == "deterministic_local_fallback":
+        return False
+    params = getattr(job, "render_params", None)
+    if isinstance(params, dict) and params.get("background_deterministic_fallback"):
+        return False
+    cached_key = str(getattr(job, "bg_r2_key_cached", "") or "").lower()
+    if cached_key.endswith("fallback.mp4"):
+        return False
+    # A decisive rejection of the cached asset (a bird, a face, a logo).
+    # An inconclusive re-check (quota/timeout) still has passed=False but must
+    # keep the certified background — that is the La Funa incident.
+    if validation.get("passed") is False and not validation.get("inconclusive"):
+        return False
+    return True
+
+
 @app.post("/retry/{job_id}")
 async def retry_job(
     job_id: str,
@@ -19752,7 +19995,13 @@ async def retry_job(
     _previous_status = job.status
     # Same reasoning for job.error — read it before the reset so the
     # bg-preservation logic downstream can introspect the failure cause.
+    # validation_result is cleared a few lines below; the unsafe-recovery
+    # flag has to be snapshotted here or Retry reuses the rejected cache.
     _previous_error = job.error or ""
+    _previous_error_category = str(job.error_category or "")
+    _previous_validation = (
+        dict(job.validation_result) if isinstance(job.validation_result, dict) else {}
+    )
 
     # Freeze whether the persisted segments are an exact approved snapshot
     # BEFORE retry clears delivery approval fields/status. Campaign approval
@@ -19791,35 +20040,25 @@ async def retry_job(
         )
     )
 
-    # Un /retry de un job publicado también reemplaza lo que el portal
-    # sirve. Marcar antes del reset: dos líneas más abajo `s3_keys` se
-    # limpia y se pierde la señal de que había entregables.
+    # The portal should say a re-render is in flight. The object keys stay
+    # on the job until the new render uploads, so a failed retry can still
+    # serve the previous lyric_video / short / thumbnail.
     if job.s3_keys:
         delivery_freshness.mark_deliveries_stale(
             job_id, delivery_freshness.STALE_EDITING,
         )
 
-    # Reset job to initial processing state before re-enqueueing.
+    # The new render has not succeeded yet. Keep the previous cut, its
+    # approval and the edit budget on the row. run_pipeline(from_retry=True)
+    # clears the approval and the budget only after the new files land.
+    # Wiping s3_keys here made lyric_video.mp4 / short / thumbnail
+    # unreachable (and the next upload overwrote the objects) while the
+    # retry was still failing.
     job.status = "processing"
     job.current_step = "whisper"
     job.progress = 0
     job.error = None
     job.validation_result = None
-    job.video_url = None
-    job.short_url = None
-    job.thumbnail_url = None
-    job.umg_master_url = None
-    job.umg_short_url = None
-    job.s3_keys = None
-    job.completed_at = None
-    job.approved_by = None
-    job.approved_at = None
-    # Resetear edit_count: el retry trae el job a estado limpio para
-    # re-procesar; los edits hechos antes del fail quedan en AuditLog
-    # pero el job vuelve a tener 3 edits disponibles. Sin esto, un job
-    # que hizo 3 edits y falló queda permanentemente bloqueado de
-    # re-editar tras el retry.
-    job.edit_count = 0
     # Resetear el reloj del reaper. Sin esto, un job creado hace 12 h
     # que el usuario reintenta ahora cae inmediatamente en find_stalled_renders
     # (last_progress_at viejo) o find_stuck_jobs (created_at viejo) y la
@@ -19832,11 +20071,10 @@ async def retry_job(
 
     # Cancel any ProRes prewarm still queued from the PRIOR render. The retry
     # re-renders lyric_video.mp4 from scratch, so an in-flight prewarm of the
-    # old cut would otherwise publish a stale .mov / re-add a stale s3_key
-    # after we cleared s3_keys above (same hazard run_edit_pipeline guards on
-    # the edit path). A prewarm already mid-ffmpeg won't stop here, but it's
-    # independently fenced by the source-mtime freshness check in
-    # ensure_prores_exists (the retry's rewrite bumps the source mtime).
+    # old cut would otherwise publish a stale .mov over the previous master
+    # (same hazard run_edit_pipeline guards on the edit path). A prewarm
+    # already mid-ffmpeg won't stop here, but it's independently fenced by
+    # the source-mtime freshness check in ensure_prores_exists.
     try:
         from queue_jobs import cancel_rq_job
         for _ft in ("umg_master", "umg_short"):
@@ -19875,15 +20113,15 @@ async def retry_job(
     # 15 would just fail again. For every other error class (worker
     # death, R2 timeout, post-bg pipeline failure) the cached bg is the
     # right asset to reuse.
-    preserved_bg_r2_key = None
-    _err_lower = _previous_error.lower()
-    _bg_was_blamed = (
-        "content policy" in _err_lower
-        or "guideline 15" in _err_lower
-        or _previous_status == "validation_failed"
+    preserved_bg_r2_key = (
+        job.bg_r2_key_cached
+        if _retry_cached_background_is_reusable(
+            job, _previous_error, _previous_status,
+            error_category=_previous_error_category,
+            validation_result=_previous_validation,
+        )
+        else None
     )
-    if job.bg_r2_key_cached and not _bg_was_blamed:
-        preserved_bg_r2_key = job.bg_r2_key_cached
 
     # Forward render_params to the worker. Without this, /retry stripped
     # background_hint / concept / typography settings and the worker ran
@@ -19951,6 +20189,7 @@ async def retry_job(
     # costo Veo extra— al reintentar un job viejo.
     if retry_pipeline_kwargs.get("enable_scenes"):
         retry_pipeline_kwargs["enable_scenes"] = has_scenes_access(current_user)
+    retry_pipeline_kwargs["from_retry"] = True
 
     # Art Track: mismo re-gate. Un art track NO se puede degradar a lyric
     # (se re-rendería vacío, sin letra), así que si el usuario perdió el
@@ -20797,6 +21036,23 @@ async def create_variant(
         parent_job_id=parent.job_id,
         campaign_id=parent.campaign_id,
     )
+    from reference_hypothesis import ensure_job_reference, valid_audio_identity
+    parent_sha = str(parent.input_audio_sha256 or "")
+    parent_revision = int(parent.audio_revision or 0)
+    if valid_audio_identity(parent_sha, parent_revision):
+        # Same bytes as the parent: copy a hypothesis only when it already
+        # binds to that SHA and revision. Do not enqueue a second Gemini
+        # pass for a render-only variant.
+        new_job.input_audio_sha256 = parent.input_audio_sha256
+        new_job.input_audio_etag = parent.input_audio_etag
+        new_job.audio_revision = parent_revision
+        parent_quality = parent.transcription_quality if isinstance(parent.transcription_quality, dict) else {}
+        ensure_job_reference(
+            new_job,
+            donor=parent_quality.get("reference_hypothesis"),
+            enqueue=False,
+            source_version={"installed_by": "job_variant"},
+        )
     db.add(new_job)
     db.add(AuditLog(
         user_id=current_user["id"],
@@ -21479,11 +21735,37 @@ class SendToUMGRequest(BaseModel):
     # abiertos más nuevos que la versión aprobada. Exige motivo; se audita.
     publish_anyway: bool = False
     override_reason: str | None = Field(default=None, max_length=1000)
+    # Letra oficial en enforce, y fondo sensible si ese detector está en enforce.
+    lyrics_override: bool = False
+    lyrics_override_reason: str | None = Field(default=None, max_length=1000)
+    background_override: bool = False
+    background_override_reason: str | None = Field(default=None, max_length=1000)
     # Justificación interna por punto ✘ del pedido que esta publicación cierra.
     change_request_point_overrides: dict[str, str] = Field(default_factory=dict)
     # PUBLISH_REVIEW_SUMMARY=prompt: token del resumen (líneas sin escuchar y
     # avisos sin mirar) que la persona vio antes de "Publicar igual".
     publish_review_token: str | None = Field(default=None, min_length=64, max_length=64)
+
+
+@app.get("/jobs/{job_id}/quality-gate")
+def read_job_quality_gate(
+    job_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """One song's official-lyrics decision and background scan, for the reviewer.
+
+    Scans the chosen background at most once per asset. Does not publish.
+    """
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+    job = db.query(Job).filter(Job.job_id == job_id).first()
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    from quality_gate_lyrics import publication_view
+    view = publication_view(job, scan_background=True)
+    db.commit()
+    return view
 
 
 @app.post("/admin/deliveries/from-job/{job_id}")
@@ -21560,7 +21842,13 @@ def admin_create_delivery_from_job(
             # The existing approval coroutine contains synchronous DB work.
             # Run it on this worker's private loop, not the application loop;
             # all normal quota, QC, tenant and audit gates remain authoritative.
-            asyncio.run(approve_job(job_id, ApproveJobRequest(notes='Corte revisado desde Cambios UMG'), current_user, db))
+            asyncio.run(approve_job(job_id, ApproveJobRequest(
+                notes='Corte revisado desde Cambios UMG',
+                lyrics_override=bool(body.lyrics_override),
+                lyrics_override_reason=body.lyrics_override_reason or '',
+                background_override=bool(body.background_override),
+                background_override_reason=body.background_override_reason or '',
+            ), current_user, db))
             db.expire_all()
             job = db.query(Job).filter(Job.job_id == job_id).with_for_update().first()
             validate_reviewed_cut()
@@ -21599,7 +21887,28 @@ def admin_create_delivery_from_job(
                     "code": "override_reason_required",
                     "message": "Para publicar igual con pedidos abiertos, escribí el motivo.",
                 })
+            from change_request_workflow import (
+                SHORT_OVERRIDE_MESSAGE, publish_reason_is_enough,
+            )
+            if not publish_reason_is_enough(_reason):
+                raise HTTPException(status_code=422, detail={
+                    "code": "override_reason_required",
+                    "message": SHORT_OVERRIDE_MESSAGE,
+                })
             _guard_override = (_guard, _reason)
+
+    from quality_gate_lyrics import OfficialLyricsBlocked, enforce_publication, raise_http
+    try:
+        _lyrics_decision = enforce_publication(
+            db, job, current_user,
+            override=bool(body and body.lyrics_override),
+            override_reason=(body.lyrics_override_reason if body else None) or "",
+            background_override=bool(body and body.background_override),
+            background_override_reason=(body.background_override_reason if body else None) or "",
+            path="publish",
+        )
+    except OfficialLyricsBlocked as exc:
+        raise_http(exc)
 
     # The title card already shows the artist/title this job was rendered
     # with: a name UMG asked to write differently cannot reach the portal.
@@ -21642,6 +21951,9 @@ def admin_create_delivery_from_job(
         })
     job = (db.query(Job).filter(Job.job_id == job_id)
            .populate_existing().with_for_update().first())
+    if job is not None and _lyrics_decision.get("recorded_overrides"):
+        from quality_gate_lyrics import replay_overrides
+        replay_overrides(db, job, _lyrics_decision["recorded_overrides"])
     if job is None or expected_preflight != (
             delivery_freshness.render_fingerprint(job), job.segments_revision,
             job.status, job.approved_at, json.dumps(job.umg_spec, sort_keys=True)):
@@ -21724,194 +22036,202 @@ def admin_create_delivery_from_job(
     from delivery_snapshots import copy_snapshot, latest_pointer_enabled
     is_art_track = bool((job.render_params or {}).get("art_track"))
     prepared_snapshot = existing.published_file_keys if existing else None
-    if (is_art_track or replaced_job_id or not prepared_snapshot or existing.file_types != delivery_file_types
-            or delivery_freshness.needs_publish(job, existing)):
-        expected_job = (delivery_freshness.render_fingerprint(job),
-                        job.segments_revision, job.status, job.approved_at)
-        expected_delivery = publication_identity(existing)
-        expected_duplicate = publication_identity(duplicate)
-        snapshot_tenant = job.tenant_id
-        db.rollback()
-        if ddb is not db:
-            ddb.rollback()
-        try:
-            # Art Tracks always use the current render, including ProRes prepared
-            # on demand. The deployment-wide setting still controls other videos.
-            prepared_snapshot = None if (is_art_track or latest_pointer_enabled()) else copy_snapshot(snapshot_tenant, job_id, snapshot_file_types)
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail='No se pudo preparar la publicación. El portal conserva la versión anterior.') from exc
-        job = (db.query(Job).filter(Job.job_id == job_id)
-               .populate_existing().with_for_update().first())
-        if (job is None or expected_job != (
-                delivery_freshness.render_fingerprint(job),
-                job.segments_revision, job.status, job.approved_at)):
-            raise HTTPException(status_code=409, detail='El corte cambió durante la publicación. Revisá la versión actual.')
-        existing, duplicate = publication_target(db, ddb, job, portal_id)
-        for row in sorted([r for r in (existing, duplicate) if r is not None], key=lambda r: r.id):
-            ddb.refresh(row, with_for_update=True)
-        if (publication_identity(existing) != expected_delivery
-                or publication_identity(duplicate) != expected_duplicate):
-            raise HTTPException(status_code=409, detail='La entrega cambió durante la publicación. Actualizá su estado.')
-        if body and body.change_request_id:
-            cr, destination = _change_request_context(ddb, body.change_request_id)
-            if existing is None or destination.id != existing.id or (destination.portal_id or 'argentina') != portal_id:
-                raise HTTPException(status_code=409, detail='change_request_job_mismatch')
-            validate_reviewed_cut()
+    unpublished_snapshot = None
+    try:
+        if (is_art_track or replaced_job_id or not prepared_snapshot or existing.file_types != delivery_file_types
+                or delivery_freshness.needs_publish(job, existing)):
+            expected_job = (delivery_freshness.render_fingerprint(job),
+                            job.segments_revision, job.status, job.approved_at)
+            expected_delivery = publication_identity(existing)
+            expected_duplicate = publication_identity(duplicate)
+            snapshot_tenant = job.tenant_id
+            db.rollback()
+            if ddb is not db:
+                ddb.rollback()
+            try:
+                # Art Tracks always use the current render, including ProRes prepared
+                # on demand. The deployment-wide setting still controls other videos.
+                prepared_snapshot = None if (is_art_track or latest_pointer_enabled()) else copy_snapshot(snapshot_tenant, job_id, snapshot_file_types)
+            except Exception as exc:
+                raise HTTPException(status_code=503, detail='No se pudo preparar la publicación. El portal conserva la versión anterior.') from exc
+            unpublished_snapshot = prepared_snapshot
+            job = (db.query(Job).filter(Job.job_id == job_id)
+                   .populate_existing().with_for_update().first())
+            if (job is None or expected_job != (
+                    delivery_freshness.render_fingerprint(job),
+                    job.segments_revision, job.status, job.approved_at)):
+                raise HTTPException(status_code=409, detail='El corte cambió durante la publicación. Revisá la versión actual.')
+            existing, duplicate = publication_target(db, ddb, job, portal_id)
+            for row in sorted([r for r in (existing, duplicate) if r is not None], key=lambda r: r.id):
+                ddb.refresh(row, with_for_update=True)
+            if (publication_identity(existing) != expected_delivery
+                    or publication_identity(duplicate) != expected_duplicate):
+                raise HTTPException(status_code=409, detail='La entrega cambió durante la publicación. Actualizá su estado.')
+            if body and body.change_request_id:
+                cr, destination = _change_request_context(ddb, body.change_request_id)
+                if existing is None or destination.id != existing.id or (destination.portal_id or 'argentina') != portal_id:
+                    raise HTTPException(status_code=409, detail='change_request_job_mismatch')
+                validate_reviewed_cut()
 
-    # El label por defecto es para una entrega NUEVA: primera de esa canción
-    # = "Renderizado", siguientes = "Opción N" (convención heredada del
-    # items.json manual). Re-publicar NO renombra: _compute_default_delivery_
-    # label cuenta las entregas activas y la fila que estamos actualizando se
-    # cuenta a sí misma, así que actualizar "Campaña" la rebautizaba
-    # "Opción 2" — una segunda opción que no existe, sobre la pantalla del
-    # cliente. Visto en vivo al reparar la entrega 289 (2026-09-15), y ahora
-    # que publicar una corrección es un botón, pasaría en cada corrección.
-    explicit_label = (body.label if body else None)
-    if is_art_track:
-        label = "Art Track"
-    elif existing is not None:
-        label = explicit_label or existing.label
-    else:
-        label = explicit_label or _compute_default_delivery_label(
-            ddb, job.artist, job.song_title, portal_id
-        )
-    from delivery_products import product_category
-    from database import BatchCampaign
-    campaign = db.query(BatchCampaign).filter(BatchCampaign.id == job.campaign_id).first() if job.campaign_id else None
-    category = product_category(
-        campaign.kind if campaign else ("art_track" if is_art_track else "lyric_video"),
-        (campaign.default_render_params or {}).get("product_channel") if campaign else None,
-    )
-    # Identidad del corte que está en R2 ahora. Comparada contra la que se
-    # publicó, es lo que separa "corregí esto y lo mando" de "toqué el botón
-    # dos veces": las keys de R2 son determinísticas, así que sin esto la
-    # fila no tenía forma de saber que los bytes que sirve cambiaron.
-    fingerprint = delivery_freshness.render_fingerprint(job)
-    now = datetime.now(timezone.utc)
-
-    if existing:
-        # Filas actuales comparan el fingerprint. Las legacy sólo cuentan
-        # como contenido nuevo cuando el flujo real de edición dejó su marca
-        # stale: así no anulamos aprobaciones antiguas por la migración, pero
-        # tampoco escondemos Publicar después de corregirlas.
-        content_changed = bool(replaced_job_id) or delivery_freshness.needs_publish(job, existing)
-        existing.job_id = job_id
-        existing.label = label
-        existing.file_types = delivery_file_types
-        existing.added_by_user_id = added_by
-        existing.added_at = now
-        # Refresh snapshot in case the artist/title was corrected on the
-        # job row between the original publish and now.
-        existing.artist_snapshot = job.artist
-        existing.song_title_snapshot = job.song_title or ""
-        existing.tenant_snapshot = job.tenant_id
-        existing.portal_id = portal_id
-        existing.product_category = category
-        existing.frame_size_snapshot = (job.umg_spec or {}).get("frame_size")
-        existing.published_render_fingerprint = fingerprint
-        # Un reenvío del mismo corte no reabre nada: la aprobación de UMG
-        # sigue valiendo y la versión no avanza.
-        if content_changed:
-            existing.published_revision = (existing.published_revision or 1) + 1
-            existing.content_updated_at = now
-            # La aprobación era sobre el corte anterior. Dejarla puesta es
-            # lo que hacía que el cliente viera su pastilla verde sobre un
-            # video que nunca miró — y que no le apareciera "Aprobar" para
-            # revisar la corrección que él mismo pidió.
-            existing.approved_at = None
-            existing.approved_by_label = None
-        # El re-render terminó y ya está publicado: se cierra la ventana.
-        existing.stale_since = None
-        existing.stale_reason = None
-        delivery = existing
-        action = "delivery.update"
-    else:
-        content_changed = False
-        delivery = Delivery(
-            job_id=job_id,
-            label=label,
-            file_types=delivery_file_types,
-            artist_snapshot=job.artist,
-            song_title_snapshot=job.song_title or "",
-            tenant_snapshot=job.tenant_id,
-            portal_id=portal_id,
-            product_category=category,
-            frame_size_snapshot=(job.umg_spec or {}).get("frame_size"),
-            added_by_user_id=added_by,
-            added_at=now,
-            published_render_fingerprint=fingerprint,
-            published_revision=1,
-            content_updated_at=now,
-        )
-        ddb.add(delivery)
-        action = "delivery.create"
-
-    # Files were copied without transactions; only the guarded pointer switch
-    # and request resolution share this short transaction.
-    delivery.published_file_keys = prepared_snapshot
-    delivery_freshness.remember_published_render(delivery, fingerprint)
-    archive_duplicate(duplicate, now)
-
-    # Explicit final review binds exactly one case to this cut. Publishing
-    # from campaign/history alone cannot attest every pending instruction.
-    resolved_requests = []
-    resolved_comments: list[str] = []
-    kept_open_requests: list[dict] = []
-    verification_by_request: dict[int, dict] = {}
-    if content_changed and body and body.change_request_id:
-        pending_requests = (
-            ddb.query(DeliveryChangeRequest)
-            .filter(DeliveryChangeRequest.delivery_id == delivery.id)
-            .filter(DeliveryChangeRequest.resolved_at.is_(None))
-            .filter(DeliveryChangeRequest.id == body.change_request_id)
-            .populate_existing().with_for_update()
-            .all()
-        )
-        for request in pending_requests:
-            # Reviewing one correction is not approval of unrelated requests.
-            if request.id != body.change_request_id:
-                continue
-            # Recheck after copying/locking: a newly submitted request or a
-            # different case was never reviewed by this publication intent.
-            validate_reviewed_cut()
-            # Cada punto del pedido contra la letra que se publica: con un ✘
-            # sin justificar, el pedido queda abierto. La publicación sigue.
-            import change_request_verification as _crv
-            if _crv.enabled():
-                try:
-                    _result = _crv.verify_request(db, job, request, at=now)
-                except Exception:
-                    logger.warning("[CR-VERIFY] publish: no se pudo verificar %s", request.id, exc_info=True)
-                    _result = None
-                _overrides = _crv.parse_overrides(body.change_request_point_overrides)
-                if _result is not None and _crv.missing_overrides(_result, _overrides):
-                    kept_open_requests.append(_crv.kept_entry(request, _result))
-                    continue
-                if _result is not None:
-                    verification_by_request[request.id] = _crv.audit_summary(
-                        _result, _crv.clean_overrides(_result, _overrides))
-            # Un pedido de texto cuyo texto no está en la letra publicada
-            # queda abierto. La publicación sigue igual.
-            elif _cr_guard.enabled():
-                _closable, _kept = _cr_guard.text_gate(db, job, [request], now)
-                if _kept:
-                    kept_open_requests.extend(_kept)
-                    continue
-            request.resolved_at = now
-            request.updated_at = now
-            request.resolved_by_user_id = added_by
-            request.resolved_by_revision = delivery.published_revision
-            request.resolution_source = "publication"
-            request.resolution_note = (
-                f"Resuelto al publicar la versión {delivery.published_revision}."
+        # El label por defecto es para una entrega NUEVA: primera de esa canción
+        # = "Renderizado", siguientes = "Opción N" (convención heredada del
+        # items.json manual). Re-publicar NO renombra: _compute_default_delivery_
+        # label cuenta las entregas activas y la fila que estamos actualizando se
+        # cuenta a sí misma, así que actualizar "Campaña" la rebautizaba
+        # "Opción 2" — una segunda opción que no existe, sobre la pantalla del
+        # cliente. Visto en vivo al reparar la entrega 289 (2026-09-15), y ahora
+        # que publicar una corrección es un botón, pasaría en cada corrección.
+        explicit_label = (body.label if body else None)
+        if is_art_track:
+            label = "Art Track"
+        elif existing is not None:
+            label = explicit_label or existing.label
+        else:
+            label = explicit_label or _compute_default_delivery_label(
+                ddb, job.artist, job.song_title, portal_id
             )
-            resolved_requests.append(request.id)
-            resolved_comments.append(request.comment or "")
+        from delivery_products import product_category
+        from database import BatchCampaign
+        campaign = db.query(BatchCampaign).filter(BatchCampaign.id == job.campaign_id).first() if job.campaign_id else None
+        category = product_category(
+            campaign.kind if campaign else ("art_track" if is_art_track else "lyric_video"),
+            (campaign.default_render_params or {}).get("product_channel") if campaign else None,
+        )
+        # Identidad del corte que está en R2 ahora. Comparada contra la que se
+        # publicó, es lo que separa "corregí esto y lo mando" de "toqué el botón
+        # dos veces": las keys de R2 son determinísticas, así que sin esto la
+        # fila no tenía forma de saber que los bytes que sirve cambiaron.
+        fingerprint = delivery_freshness.render_fingerprint(job)
+        now = datetime.now(timezone.utc)
 
-    # Commit del delivery (DB externa) PRIMERO: si falla, el AuditLog local no
-    # se escribe y no queda fila de auditoría huérfana. El Job local solo se
-    # leyó, nunca se muta, así que un fallo acá no corrompe estado local.
-    ddb.commit()
+        if existing:
+            # Filas actuales comparan el fingerprint. Las legacy sólo cuentan
+            # como contenido nuevo cuando el flujo real de edición dejó su marca
+            # stale: así no anulamos aprobaciones antiguas por la migración, pero
+            # tampoco escondemos Publicar después de corregirlas.
+            content_changed = bool(replaced_job_id) or delivery_freshness.needs_publish(job, existing)
+            existing.job_id = job_id
+            existing.label = label
+            existing.file_types = delivery_file_types
+            existing.added_by_user_id = added_by
+            existing.added_at = now
+            # Refresh snapshot in case the artist/title was corrected on the
+            # job row between the original publish and now.
+            existing.artist_snapshot = job.artist
+            existing.song_title_snapshot = job.song_title or ""
+            existing.tenant_snapshot = job.tenant_id
+            existing.portal_id = portal_id
+            existing.product_category = category
+            existing.frame_size_snapshot = (job.umg_spec or {}).get("frame_size")
+            existing.published_render_fingerprint = fingerprint
+            # Un reenvío del mismo corte no reabre nada: la aprobación de UMG
+            # sigue valiendo y la versión no avanza.
+            if content_changed:
+                existing.published_revision = (existing.published_revision or 1) + 1
+                existing.content_updated_at = now
+                # La aprobación era sobre el corte anterior. Dejarla puesta es
+                # lo que hacía que el cliente viera su pastilla verde sobre un
+                # video que nunca miró — y que no le apareciera "Aprobar" para
+                # revisar la corrección que él mismo pidió.
+                existing.approved_at = None
+                existing.approved_by_label = None
+            # El re-render terminó y ya está publicado: se cierra la ventana.
+            existing.stale_since = None
+            existing.stale_reason = None
+            delivery = existing
+            action = "delivery.update"
+        else:
+            content_changed = False
+            delivery = Delivery(
+                job_id=job_id,
+                label=label,
+                file_types=delivery_file_types,
+                artist_snapshot=job.artist,
+                song_title_snapshot=job.song_title or "",
+                tenant_snapshot=job.tenant_id,
+                portal_id=portal_id,
+                product_category=category,
+                frame_size_snapshot=(job.umg_spec or {}).get("frame_size"),
+                added_by_user_id=added_by,
+                added_at=now,
+                published_render_fingerprint=fingerprint,
+                published_revision=1,
+                content_updated_at=now,
+            )
+            ddb.add(delivery)
+            action = "delivery.create"
+
+        # Files were copied without transactions; only the guarded pointer switch
+        # and request resolution share this short transaction.
+        delivery.published_file_keys = prepared_snapshot
+        delivery_freshness.remember_published_render(delivery, fingerprint)
+        archive_duplicate(duplicate, now)
+
+        # Explicit final review binds exactly one case to this cut. Publishing
+        # from campaign/history alone cannot attest every pending instruction.
+        resolved_requests = []
+        resolved_comments: list[str] = []
+        kept_open_requests: list[dict] = []
+        verification_by_request: dict[int, dict] = {}
+        if content_changed and body and body.change_request_id:
+            pending_requests = (
+                ddb.query(DeliveryChangeRequest)
+                .filter(DeliveryChangeRequest.delivery_id == delivery.id)
+                .filter(DeliveryChangeRequest.resolved_at.is_(None))
+                .filter(DeliveryChangeRequest.id == body.change_request_id)
+                .populate_existing().with_for_update()
+                .all()
+            )
+            for request in pending_requests:
+                # Reviewing one correction is not approval of unrelated requests.
+                if request.id != body.change_request_id:
+                    continue
+                # Recheck after copying/locking: a newly submitted request or a
+                # different case was never reviewed by this publication intent.
+                validate_reviewed_cut()
+                # Cada punto del pedido contra la letra que se publica: con un ✘
+                # sin justificar, el pedido queda abierto. La publicación sigue.
+                import change_request_verification as _crv
+                if _crv.enabled():
+                    try:
+                        _result = _crv.verify_request(db, job, request, at=now)
+                    except Exception:
+                        logger.warning("[CR-VERIFY] publish: no se pudo verificar %s", request.id, exc_info=True)
+                        _result = None
+                    _overrides = _crv.parse_overrides(body.change_request_point_overrides)
+                    if _result is not None and _crv.missing_overrides(_result, _overrides):
+                        kept_open_requests.append(_crv.kept_entry(request, _result))
+                        continue
+                    if _result is not None:
+                        verification_by_request[request.id] = _crv.audit_summary(
+                            _result, _crv.clean_overrides(_result, _overrides))
+                # Un pedido de texto cuyo texto no está en la letra publicada
+                # queda abierto. La publicación sigue igual.
+                elif _cr_guard.enabled():
+                    _closable, _kept = _cr_guard.text_gate(db, job, [request], now)
+                    if _kept:
+                        kept_open_requests.extend(_kept)
+                        continue
+                request.resolved_at = now
+                request.updated_at = now
+                request.resolved_by_user_id = added_by
+                request.resolved_by_revision = delivery.published_revision
+                request.resolution_source = "publication"
+                request.resolution_note = (
+                    f"Resuelto al publicar la versión {delivery.published_revision}."
+                )
+                resolved_requests.append(request.id)
+                resolved_comments.append(request.comment or "")
+
+        # Commit del delivery (DB externa) PRIMERO: si falla, el AuditLog local no
+        # se escribe y no queda fila de auditoría huérfana. El Job local solo se
+        # leyó, nunca se muta, así que un fallo acá no corrompe estado local.
+        ddb.commit()
+        unpublished_snapshot = None
+    finally:
+        if unpublished_snapshot:
+            from delivery_snapshots import discard_unpublished_copies
+            discard_unpublished_copies(unpublished_snapshot)
     ddb.refresh(delivery)
 
     # El listado del portal cachea el tamaño de cada objeto 30 días (son
@@ -21999,6 +22319,11 @@ def admin_create_delivery_from_job(
         # operator is never told "the client has it" when the portal shows nothing.
         "client_visibility": delivery.client_visibility or "auto",
         "hidden_from_client": is_hidden_from_client(delivery),
+        "quality_gate_warnings": _lyrics_decision.get("warnings") or [],
+        "quality_gate_alerts": [
+            item for item in (_lyrics_decision.get("alerts") or [])
+            if not _lyrics_decision.get("blocked")
+        ],
     }
 
 
@@ -23140,10 +23465,24 @@ async def admin_list_change_requests(
         for d in (ddb.query(Delivery).filter(Delivery.id.in_(delivery_ids)).all() if delivery_ids else [])
     }
     # Resolver: resolved_by_user_id referencia los users de la DB de deliveries
-    # (prod cuando es externa) → resolver sobre ddb.
-    users_by_id = {
+    # (prod cuando es externa) → resolver sobre ddb. Ese rol sólo puede leer
+    # users(id, username); la fila entera es permission denied.
+    resolver_names = {}
+    if user_ids:
+        resolver_names = {
+            user_id: username
+            for user_id, username in ddb.query(User.id, User.username)
+            .filter(User.id.in_(user_ids))
+            .all()
+        }
+    # resolved_by_user_id is the portal-database user (mapped, often a shared
+    # admin). The person who closed the request is AuditLog.user_id on this
+    # database. Read that audit; do not rewrite the historical row.
+    closure_audits = _closure_actors(db, [cr.id for cr in crs if cr.resolved_at])
+    actor_ids = [audit.user_id for audit in closure_audits.values() if audit.user_id]
+    actors_by_id = {
         u.id: u
-        for u in (ddb.query(User).filter(User.id.in_(user_ids)).all() if user_ids else [])
+        for u in (db.query(User).filter(User.id.in_(actor_ids)).all() if actor_ids else [])
     }
     # resolved_by_user_id is the portal-database user (mapped, often a shared
     # admin). The person who closed the request is AuditLog.user_id on this
@@ -23236,7 +23575,7 @@ async def admin_list_change_requests(
     items = []
     for cr in crs:
         d = deliveries_by_id.get(cr.delivery_id)
-        resolver = users_by_id.get(cr.resolved_by_user_id) if cr.resolved_by_user_id else None
+        resolver_name = resolver_names.get(cr.resolved_by_user_id) if cr.resolved_by_user_id else None
         closure = closure_audits.get(cr.id)
         closure_detail = closure.detail if closure is not None and isinstance(closure.detail, dict) else {}
         actor = actors_by_id.get(closure.user_id) if closure is not None and closure.user_id else None
@@ -23276,9 +23615,9 @@ async def admin_list_change_requests(
             "updated_at": cr.updated_at.isoformat() if cr.updated_at else None,
             "resolved_at": cr.resolved_at.isoformat() if cr.resolved_at else None,
             "resolution_note": cr.resolution_note,
-            "resolved_by": actor_email or actor_username or (resolver.username if resolver else None),
+            "resolved_by": actor_email or actor_username or resolver_name,
             "resolved_by_actor_id": actor.id if actor is not None else closure_detail.get("actor_user_id"),
-            "resolved_by_portal_user": resolver.username if resolver else None,
+            "resolved_by_portal_user": resolver_name,
             "closed_over_unpublished_render": bool(
                 cr.resolved_at and cr.resolution_source == "publication" and d
                 and delivery_freshness.client_correction_unpublished(job, d)

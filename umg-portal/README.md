@@ -54,6 +54,20 @@ deploys; cambiar sólo el HTML no habilita el backend. No necesita migraciones.
 
 Validación de JavaScript: `node --test umg-portal/tests/download.test.cjs`.
 
+### Antes de publicar el shell
+
+`vercel.json` reescribe `/api/deliveries/*` a la API de producción
+(`https://api.genly.pro`). El despliegue reemplaza la configuración entera: un
+destino equivocado deja los dos portales sin listado ni descargas.
+
+Partir siempre de lo que está en vivo. Con el HTML vigente como
+`PORTAL_SHELL_SOURCE`, el build de esta carpeta tiene que diferir del vivo sólo
+en el cambio que se quiere publicar (`diff` contra `https://umg.genly.pro/`).
+Subir primero una vista previa (`vercel deploy`), comprobar con
+`vercel curl /api/deliveries/items --deployment <url>` que responde la API
+(`Invalid portal token` sin token) y recién después `vercel deploy --prod`.
+Verificar los dos dominios al terminar.
+
 ## Aprobación de una revisión concreta
 
 El botón **Aprobar** envía `expected_revision` y

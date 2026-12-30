@@ -290,9 +290,50 @@ def _split_inline(line: str) -> list[str]:
     return [p for p in parts if p and p.strip(" -*•")]
 
 
+def _split_instructions(comment: str) -> list[str]:
+    """Parte por '//' o por ' / ' que no esté adentro de una cita.
+
+    Un renglón '0:10 "frase a" / 0:40 "frase b"' son dos pedidos. Una cita
+    que contiene ' / ' (un título, una letra) no se parte.
+    """
+    text = comment or ""
+    parts: list[str] = []
+    buf: list[str] = []
+    index = 0
+    closer = None
+    closers = {"“": "”", "«": "»", '"': '"'}
+    while index < len(text):
+        char = text[index]
+        if closer:
+            buf.append(char)
+            if char == closer:
+                closer = None
+            index += 1
+            continue
+        if char in closers:
+            closer = closers[char]
+            buf.append(char)
+            index += 1
+            continue
+        if text.startswith("//", index):
+            parts.append("".join(buf))
+            buf = []
+            index += 2
+            continue
+        if text.startswith(" / ", index):
+            parts.append("".join(buf))
+            buf = []
+            index += 3
+            continue
+        buf.append(char)
+        index += 1
+    parts.append("".join(buf))
+    return parts
+
+
 def _chunks(comment: str) -> list[str]:
     out: list[str] = []
-    for part in re.split(r"//", comment or ""):
+    for part in _split_instructions(comment):
         current: list[str] = []
         blank = False
         for raw in part.split("\n"):
@@ -558,12 +599,24 @@ def extract_points(comment: str) -> list[dict]:
                 quoted = [word_add.group("word")]
         if quoted:
             repeat = bool(_ALL.search(body))
-            for order, value in enumerate(quoted):
-                for at in cited_times or [None]:
-                    points.append(_point(index, "text", chunk, [at] if at is not None else [], expected=value,
-                                         current=current, scope="all" if at is None else "near",
-                                         all_repetitions=repeat, accent_strict=accent_strict,
-                                         window_extra=6.0 * order))
+            times = list(cited_times)
+            # Misma cantidad de citas y de tiempos: cada frase va con el
+            # tiempo de su lugar. El producto N×M marcaba la pareja cruzada
+            # como encontrada en otra parte de la canción.
+            paired = bool(times) and len(quoted) == len(times)
+            if paired:
+                pairs = [(value, at, 0) for value, at in zip(quoted, times)]
+            else:
+                pairs = [
+                    (value, at, order)
+                    for order, value in enumerate(quoted)
+                    for at in (times or [None])
+                ]
+            for value, at, order in pairs:
+                points.append(_point(index, "text", chunk, [at] if at is not None else [], expected=value,
+                                     current=current, scope="all" if at is None else "near",
+                                     all_repetitions=repeat, accent_strict=accent_strict,
+                                     window_extra=0.0 if paired else 6.0 * order))
             continue
         if current and re.search(_REMOVE_VERB, body, re.I) and times:
             for at in cited_times:

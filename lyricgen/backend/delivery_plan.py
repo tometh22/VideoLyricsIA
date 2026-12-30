@@ -24,7 +24,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session, load_only
 
 from auth import get_current_user
-from batch_campaigns import _aware, _campaign_or_404, _require_manager, _require_scope
+from batch_campaigns import _aware, _campaign_or_404, _require_manager, _require_scope_or_grant
+from campaign_review_access import can_assign_campaign_delivery
 from campaign_creative import (
     ASSIGNMENT, KEY, Group, _plan, effective_settings,
     validate_combination,
@@ -137,7 +138,7 @@ def balance(fixed, pending):
 
 
 def _authorize(db, user, campaign_id, portal_id, write=False):
-    _require_scope(user)
+    _require_scope_or_grant(user)
     if bool(campaign_id) == bool(portal_id):
         raise HTTPException(422, "Elegí una campaña o una cuenta")
     if portal_id:
@@ -149,8 +150,8 @@ def _authorize(db, user, campaign_id, portal_id, write=False):
     campaign = _campaign_or_404(db, campaign_id, user)
     if campaign.kind != "lyric_video":
         raise HTTPException(422, "Los Art Tracks tienen un conteo separado")
-    if write:
-        _require_manager(campaign, user)
+    if write and not can_assign_campaign_delivery(db, campaign, user):
+        raise HTTPException(403, "Sólo el responsable de la campaña, un administrador o un revisor asignado puede cambiar el plan.")
     return campaign
 
 
@@ -160,6 +161,34 @@ def _campaign_period(c):
 
 def _discarded(item):
     return bool(item.discard_record and not item.discard_record.get("restored_at"))
+
+
+def _covered_lineage(jobs, published_keys):
+    """Ancestors already represented by an active lyric publication.
+
+    ``parent_job_id`` points from the corrected variant back to the render it
+    replaced. Publishing that variant (or any later descendant) covers every
+    same-tenant ancestor: the original must not stay in "generated, not
+    delivered", and the song must not stay ready to generate. ``published_keys``
+    are lyric deliveries only — an Art Track is a separate deliverable and is
+    not a key. An MP4 by itself is not a key either. The walk never descends,
+    so a newer cut that is approved but still unpublished stays visible.
+    """
+    by_id = {job.job_id: job for job in jobs}
+    covered_jobs, covered_items = set(), set()
+    for job in jobs:
+        if (job.job_id, job.tenant_id) not in published_keys:
+            continue
+        seen = set()
+        current = job
+        while current is not None and current.job_id not in seen and current.tenant_id == job.tenant_id:
+            seen.add(current.job_id)
+            covered_jobs.add(current.job_id)
+            if current.campaign_item_id:
+                covered_items.add(current.campaign_item_id)
+            parent_id = current.parent_job_id
+            current = by_id.get(parent_id) if parent_id else None
+    return covered_jobs, covered_items
 
 
 def _source(db, campaign=None):
@@ -232,19 +261,26 @@ def collect(db, ddb, user, campaign_id=None, portal_id=None, period="", peer=Non
     rows, signatures, issues, video_rows = [], [], [], []
     excluded_art = 0
     delivered_keys = set()
+    # Lyric publications only. Art Tracks are excluded so a same-ISRC Art
+    # Track, or an Art Track variant, cannot mark a lyric video delivered.
+    # Same set as delivered_keys: active rows (removed_at is null), including
+    # ones outside the selected month — the generated column is not monthly.
+    lyric_delivered_keys = set()
     for d in publications:
         country = d.portal_id or "argentina"
         if portal_id and country != portal_id:
             continue
         key = (d.job_id, d.tenant_snapshot)
         delivered_keys.add(key)
+        job = jobs_by_key.get(key)
+        kind = rendered_type(job, calls[d.job_id], cache_calls)
+        if kind != "art_track":
+            lyric_delivered_keys.add(key)
         first = min(first_dates.get((d.job_id, country), _aware(d.added_at)), _aware(d.added_at))
         if period:
             tz = ZoneInfo("America/Santiago" if country == "chile" else "America/Argentina/Buenos_Aires")
             if first.astimezone(tz).strftime("%Y-%m") != period:
                 continue
-        job = jobs_by_key.get(key)
-        kind = rendered_type(job, calls[d.job_id], cache_calls)
         outdated = bool(job and d.published_render_fingerprint and d.published_render_fingerprint != render_fingerprint(job))
         if outdated and kind != "art_track":
             kind = "unknown"
@@ -284,6 +320,7 @@ def collect(db, ddb, user, campaign_id=None, portal_id=None, period="", peer=Non
                     break
                 cjobs.extend(children)
                 owned.update(j.job_id for j in children)
+            covered_jobs, covered_items = _covered_lineage(cjobs, lyric_delivered_keys)
             # An explicit portal wins. A unique historical destination is a
             # read-only hint for legacy campaigns; never infer from tenant/name.
             destinations = {d.portal_id or "argentina" for d in publications if d.job_id in {j.job_id for j in cjobs} and d.tenant_snapshot == c.tenant_id}
@@ -297,7 +334,7 @@ def collect(db, ddb, user, campaign_id=None, portal_id=None, period="", peer=Non
                 if not _campaign_period(c):
                     unmapped.append({"id": c.id, "name": c.name, "reason": "period"})
                 continue
-            writable = source == "local" and (user.get("role") == "admin" or c.created_by == user.get("id"))
+            writable = source == "local" and can_assign_campaign_delivery(session, c, user)
             pending_count, ready_count = 0, 0
             signatures.append((source, c.id, c.status, c.destination_portal, c.default_render_params))
             generated_item_ids = set()
@@ -309,7 +346,9 @@ def collect(db, ddb, user, campaign_id=None, portal_id=None, period="", peer=Non
                     continue
                 if j.campaign_item_id:
                     generated_item_ids.add(j.campaign_item_id)
-                if (j.job_id, j.tenant_id) in delivered_keys:
+                # A published descendant covers this render. The publication
+                # itself was already counted; do not count the original too.
+                if (j.job_id, j.tenant_id) in delivered_keys or j.job_id in covered_jobs:
                     continue
                 kind = rendered_type(j, calls[j.job_id], cache_calls)
                 if kind == "art_track":
@@ -328,7 +367,7 @@ def collect(db, ddb, user, campaign_id=None, portal_id=None, period="", peer=Non
                 if i.campaign_id != c.id or i.upload_state != "uploaded" or _discarded(i):
                     continue
                 j = jobs_for_items.get(i.id)
-                if i.id in generated_item_ids or (j and (j.status == "discarded" or (j.job_id, j.tenant_id) in delivered_keys)):
+                if i.id in generated_item_ids or i.id in covered_items or (j and (j.status == "discarded" or (j.job_id, j.tenant_id) in delivered_keys)):
                     continue
                 settings = effective_settings(c, i.render_overrides)
                 assignment = (i.render_overrides or {}).get(ASSIGNMENT) or {}
@@ -365,8 +404,8 @@ def collect(db, ddb, user, campaign_id=None, portal_id=None, period="", peer=Non
         blockers.append(f"Hay {fixed['unknown']} fondos sin evidencia o asignación verificable fuera de las canciones disponibles. Revisalos antes de equilibrar.")
     if not candidates:
         blockers.append("No hay canciones pendientes disponibles para repartir.")
-    if campaign and not (user.get("role") == "admin" or campaign.created_by == user.get("id")):
-        blockers.append("Sólo el responsable de la campaña puede guardar el reparto.")
+    if campaign and not can_assign_campaign_delivery(db, campaign, user):
+        blockers.append("Sólo el responsable de la campaña, un administrador o un revisor asignado puede guardar el reparto.")
     proposal = balance(fixed, len(candidates))
     projected = buckets["delivered"] + buckets["generated"] + buckets["in_progress"] + buckets["pending"]
     scope = f"campaign:{campaign_id}" if campaign else f"portal:{portal_id}"
@@ -379,7 +418,8 @@ def collect(db, ddb, user, campaign_id=None, portal_id=None, period="", peer=Non
               "projected": {k: projected[k] for k in TYPES}, "suggestion": proposal,
               "excluded_art_tracks": excluded_art, "warnings": warnings, "blockers": blockers,
               "unmapped_campaigns": unmapped, "campaigns": campaign_summaries, "items": rows + video_rows, "issues": issues,
-              "can_manage": bool(user.get("role") == "admin" or (campaign and campaign.created_by == user.get("id"))),
+              "can_manage": bool(campaign and can_assign_campaign_delivery(db, campaign, user)) if campaign else user.get("role") == "admin",
+              "can_associate_account": bool(user.get("role") == "admin" or (campaign and campaign.created_by == user.get("id"))),
               "can_view_accounts": user.get("role") == "admin",
               "fingerprint": digest([scope, period, sorted(signatures, key=digest), sorted(rows, key=lambda r: r["item_id"]), proposal]),
               "date_basis": "Primera publicación registrada; pendientes por período asignado a la campaña."}
@@ -476,7 +516,8 @@ def apply(body: ApplyRequest, current_user=Depends(get_current_user),
         raise HTTPException(409, "Cambió el saldo o una canción. Revisá una nueva propuesta.")
     try:
         for c in campaigns:
-            _require_manager(c, current_user)
+            if not can_assign_campaign_delivery(db, c, current_user):
+                raise HTTPException(403, "Sólo el responsable de la campaña, un administrador o un revisor asignado puede cambiar el plan.")
             plan = copy.deepcopy(_plan(c))
             plan["revision"] += 1
             before, changes = copy.deepcopy(_plan(c)), []
@@ -519,6 +560,7 @@ class Association(BaseModel):
 @router.put("/campaigns/{campaign_id}/account")
 def associate(campaign_id: str, body: Association, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     campaign = _authorize(db, current_user, campaign_id, None, True)
+    _require_manager(campaign, current_user)
     campaign = db.query(BatchCampaign).filter_by(id=campaign.id).populate_existing().with_for_update().one()
     if campaign.destination_portal and campaign.destination_portal != body.portal_id:
         raise HTTPException(409, "La campaña ya tiene otra cuenta asociada")

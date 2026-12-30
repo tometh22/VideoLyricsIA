@@ -1,3 +1,5 @@
+> **LEGACY — Railway era.** Production moved to a dedicated OVH host on 2026-12-01. Railway is a cold backup only. Current runbooks: [docs/operations](operations/README.md). The in-app `/status` page described below is application behavior and may still match the code. Hosting, probes, and alerts that name Railway are not the OVH procedure.
+
 # Status page
 
 > Cuando hay outage, los clientes van a buscar dónde verificar si es

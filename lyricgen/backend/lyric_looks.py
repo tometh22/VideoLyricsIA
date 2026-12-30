@@ -330,6 +330,61 @@ LOOKS.update({
 })
 
 
+# «Música Nuestra» (UMG Argentina, MusicaNuestra channel): one family in the
+# three faces the client approved (Montserrat, Oswald Bold, Barlow Condensed),
+# a variant per genre. Composition and motion live in lyric_musica_nuestra.
+MUSICA_NUESTRA_LAYOUT = "musica"
+LOOKS.update({
+    "mn_folklore": Look(
+        id="mn_folklore", font_file="Oswald-Bold.ttf",
+        key_font="BarlowCondensed-ExtraBoldItalic.ttf",
+        layout="musica", motion="mn_folklore",
+        primary="#F6EAD2", accent="#F6B93B", line_colors=("#D9562F",),
+        outline=3, outline_color="#2A1408", glow=4, shadow=2, shadow_alpha=0x70,
+        key_scale=1.22,
+        grade=("eq=contrast=1.08:saturation=1.05:brightness=-0.08,"
+               "colorbalance=rs=0.06:bs=-0.06:rm=0.05:bm=-0.05"),
+        bg_hint="arid mountains of northwest Argentina at golden hour, terracotta "
+                "and ochre tones, cardon cacti, a calm area in the centre for text",
+    ),
+    "mn_zamba": Look(
+        id="mn_zamba", font_file="Montserrat-Bold.ttf",
+        key_font="BarlowCondensed-ExtraBoldItalic.ttf",
+        layout="musica", motion="mn_zamba", force_case="original",
+        primary="#FFF4EE", accent="#F8B7C8", line_colors=("#F08FA9",),
+        outline=3, outline_color="#2B1326", glow=5, shadow=2, shadow_alpha=0x80,
+        key_scale=1.55,
+        grade=("eq=contrast=1.0:saturation=0.95:brightness=-0.07,"
+               "colorbalance=rs=0.05:bs=0.05:rm=0.06:gm=-0.03:bm=0.05"),
+        bg_hint="dusty pink and mauve sunset over valleys and soft mountains, an old "
+                "adobe house or a lone tree, gentle romantic light, calm centre",
+    ),
+    "mn_cumbia": Look(
+        id="mn_cumbia", font_file="BarlowCondensed-ExtraBoldItalic.ttf",
+        layout="musica", motion="mn_cumbia", beat_sync=True,
+        primary="#FFFFFF", accent="#FF5C93", line_colors=("#54D2FF",),
+        outline=3, outline_color="#070B24", glow=4, shadow=3, shadow_alpha=0x60,
+        key_scale=1.25,
+        grade=("eq=contrast=1.10:saturation=1.10:brightness=-0.10,"
+               "colorbalance=bs=0.10:rs=-0.04:bm=0.06"),
+        bg_hint="neighbourhood street at night, warm street lantern, deep navy and "
+                "red walls, wet cobblestones, calm dark centre",
+    ),
+    "mn_cuarteto": Look(
+        id="mn_cuarteto", font_file="Montserrat-ExtraBold.ttf",
+        key_font="BarlowCondensed-ExtraBoldItalic.ttf",
+        layout="musica", motion="mn_cuarteto", beat_sync=True,
+        primary="#FFFFFF", accent="#FFC738", line_colors=("#E8413C",),
+        outline=3, outline_color="#06102E", glow=4, shadow=3, shadow_alpha=0x60,
+        key_scale=1.45,
+        grade=("eq=contrast=1.12:saturation=1.05:brightness=-0.09,"
+               "colorbalance=bs=0.08:rh=0.05:bh=-0.06"),
+        bg_hint="colonial churches and domes lit in warm gold against a deep blue "
+                "evening sky, calm centre",
+    ),
+})
+
+
 # --- Genre skins -------------------------------------------------------------
 # A look keeps its motion and composition, but its typography, palette,
 # decorations and background treatment adapt to the song: the same Cinético
@@ -403,7 +458,7 @@ def get_look(look_id: str | None) -> Look | None:
     return LOOKS.get((look_id or "").strip().lower())
 
 
-WORD_TIMED_LAYOUTS = ("build", "kinetic", "block", "arc") + EDITORIAL_LAYOUTS
+WORD_TIMED_LAYOUTS = ("build", "kinetic", "block", "arc", "musica") + EDITORIAL_LAYOUTS
 
 
 def needs_word_timings(look_id: str | None) -> bool:
@@ -411,6 +466,24 @@ def needs_word_timings(look_id: str | None) -> bool:
     must run the (cached) forced alignment like it does for karaoke."""
     look = get_look(look_id)
     return look is not None and look.layout in WORD_TIMED_LAYOUTS
+
+
+def shows_phrase_ahead(look: Look | None) -> bool:
+    """True when the look paints the whole line at the line's start, before
+    later words are sung.
+
+    Word-timed layouts and the one-word / stack / window motions are the
+    opposite: each word appears at its own onset. Gate B must not call that
+    designed lead an early-onset defect, and must not call a phrase look's
+    early words a defect either.
+    """
+    if look is None:
+        return False
+    if look.layout in WORD_TIMED_LAYOUTS:
+        return False
+    if look.motion in WORD_MOTIONS:
+        return False
+    return True
 
 
 def owns_background(look_id: str | None) -> bool:
@@ -422,6 +495,18 @@ def owns_background(look_id: str | None) -> bool:
 
 def font_path(look: Look) -> str:
     return os.path.join(_FONTS_DIR, look.font_file)
+
+
+def title_faces(look: Look) -> tuple[str, str]:
+    """(artist font file, song font file) of the look's title card and
+    thumbnail. A look titles the song in its lyric face and gives the artist
+    its display face; «Música Nuestra» does the opposite — the song is the
+    big italic display line, the artist a small tracked line in the body
+    face."""
+    display = look.key_font or look.font_file
+    if look.layout == MUSICA_NUESTRA_LAYOUT:
+        return look.font_file, display
+    return display, look.font_file
 
 
 def font_paths(look: Look) -> list[str]:
@@ -714,6 +799,18 @@ def _cap_center(path: str, fs: float, y: float) -> int:
     desc = fs - asc
     cap = cap_per_fs(path) * fs
     return int(round(y + (cap + desc - asc) / 2.0))
+
+
+def _line_word_timings(display: str, start: float, end: float, raw_words) -> list[dict]:
+    """Word clocks for a look. A non-empty line never returns []: missing or
+    foreign clocks synthesize across the line window so the lyric still paints
+    on time instead of disappearing."""
+    timings = _ass._word_timings(display, start, end, raw_words)
+    if timings:
+        return timings
+    if (display or "").split():
+        return _ass._word_timings(display, start, end, None)
+    return []
 
 
 def _word_onsets(timings: list[dict], start: float, end: float) -> list[float]:
@@ -1040,6 +1137,20 @@ def _build_events(look: Look, seg_idx: int, tokens: list[str],
     space = (measure.width(" ", base_fs) + 0.08 * base_fs
              + 2 * look.outline * sc + 0.5 * look.shadow * sc)
     max_row = width * look.row_width
+    # The key word is one text block (its own row, and a hyphenated token
+    # never wraps). Shrink it the same way the one-word layout does — into
+    # the 0.84 safe width — or a long brush keyword runs off both edges.
+    # Stagger shifts that block sideways, so the glyph box has to clear it.
+    safe_w = max(1.0, width * (0.84 - 2 * abs(look.stagger)))
+    for i, tok in enumerate(tokens):
+        for _ in range(6):
+            natural = measure.width(tok, sizes[i])
+            if natural <= safe_w or sizes[i] <= 18:
+                break
+            shrunk = int(sizes[i] * safe_w / max(natural, 1.0))
+            if shrunk >= sizes[i]:
+                shrunk = sizes[i] - 1
+            sizes[i] = max(18, shrunk)
 
     # Greedy rows; a key word always gets its own row when the line is long
     # enough to afford it — that's what makes the composition read as type
@@ -2221,6 +2332,13 @@ def build_look_ass(
                                    duration=duration, font_scale=user_scale))
         lines = []
 
+    if look.layout == MUSICA_NUESTRA_LAYOUT:
+        from lyric_musica_nuestra import build_events as _musica_events
+        events.extend(_musica_events(look, lines, width=width, height=height,
+                                     duration=duration, font_scale=user_scale,
+                                     beats=beats or []))
+        lines = []
+
     if look.background == "gradient":
         events.extend(_gradient_events(look, width, height, duration))
 
@@ -2272,7 +2390,7 @@ def build_look_ass(
         tokens = display.split()
         base_fs = fs_for(len(display))
         if look.layout == "kinetic":
-            timings = _ass._word_timings(display, start, end, seg.get("words"))
+            timings = _line_word_timings(display, start, end, seg.get("words"))
             if not timings:
                 continue
             events.extend(_kinetic_events(look, n, tokens, timings, start, end,
@@ -2281,7 +2399,7 @@ def build_look_ass(
                                           beats or [], key_m, key_family))
             continue
         if look.motion in WORD_MOTIONS:
-            timings = _ass._word_timings(display, start, end, seg.get("words"))
+            timings = _line_word_timings(display, start, end, seg.get("words"))
             if not timings:
                 continue
             args = (look, tokens, timings, start, end, base_fs, width, height,
@@ -2295,7 +2413,7 @@ def build_look_ass(
                 events.extend(_word_window_events(*args))
             continue
         if look.layout in ("build", "block", "arc"):
-            timings = _ass._word_timings(display, start, end, seg.get("words"))
+            timings = _line_word_timings(display, start, end, seg.get("words"))
             if not timings:
                 continue
             if look.layout == "build":
@@ -2384,7 +2502,11 @@ def build_look_ass(
             # colour, so the title's white fallback must travel as an inline
             # override (otherwise Chat renders almost black on the photo).
             upd = {"bold": False, "color": tl.color or ("#FFFFFF" if dark else look.primary)}
-            if key_family_t and tl.font_name == key_family_t and accent_t:
+            # The accent goes on the ARTIST line: the display face in most
+            # looks, the body face in «Música Nuestra» (see title_faces).
+            accent_family = (family if look.layout == MUSICA_NUESTRA_LAYOUT
+                             else key_family_t)
+            if key_family_t and tl.font_name == accent_family and accent_t:
                 upd["color"] = accent_t
             styled.append(dataclasses.replace(tl, **upd))
         title_lines = styled

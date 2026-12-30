@@ -294,6 +294,27 @@ async def _effective_catalog_reference(
     return (candidate if candidate is not None else catalog_reference), sheet_status
 
 
+def _public_lyrics_gate(text: str, segments: list, reference_duration, audio_duration) -> dict:
+    from reference_attestation import (
+        LRCLIB_MAX_DURATION_DELTA_S, LRCLIB_MAX_EDIT_RATIO, assess_public_lyrics_gate,
+    )
+
+    def _env_float(name: str, default: float) -> float:
+        try:
+            return float(os.environ.get(name, default))
+        except (TypeError, ValueError):
+            return default
+
+    return assess_public_lyrics_gate(
+        text, segments,
+        reference_duration_s=reference_duration,
+        audio_duration_s=audio_duration,
+        max_edit_ratio=_env_float("LRCLIB_GATE_MAX_EDIT_RATIO", LRCLIB_MAX_EDIT_RATIO),
+        max_duration_delta_s=_env_float(
+            "LRCLIB_GATE_MAX_DURATION_DELTA_S", LRCLIB_MAX_DURATION_DELTA_S),
+    )
+
+
 async def _maybe_apply_catalog_reference(
     result: dict,
     audio_path: str,
@@ -350,16 +371,27 @@ async def _maybe_apply_catalog_reference(
         is_live=live,
     )
     action = reference_gate_action(report, mode="enforce", is_live=live)
+    public_gate = None
+    if str(reference.get("source_kind") or "") == "lrclib" and not live:
+        # Community lyrics get the gate validated on unseen campaign songs
+        # (duration + word distance to the audio-first ASR), not the stricter
+        # catalogue-sheet structure test. Alignment can still decline below.
+        public_gate = _public_lyrics_gate(text, result.get("segments") or [],
+                                          reference.get("lrclib_duration"), duration)
+        action = ("reference_allowed" if public_gate["allowed"]
+                  else f"public_gate_{public_gate['reasons'][0]}")
     if action != "reference_allowed":
         result["catalog_reference"] = _catalog_reference_summary(
             reference,
             status="rejected",
             used=False,
-            reason=f"attestation_{action}",
+            reason=(action if public_gate is not None else f"attestation_{action}"),
             attestation=report,
             normalization=normalization,
             effective_text_sha256=effective_text_sha256,
         )
+        if public_gate is not None:
+            result["catalog_reference"]["public_lyrics_gate"] = public_gate
         return result
 
     original = copy.deepcopy(result)
@@ -390,6 +422,11 @@ async def _maybe_apply_catalog_reference(
         return original
     # Keep the independent acoustic reference separate from catalogue text.
     aligned["reference_lyrics"] = original.get("reference_lyrics", "")
+    from asr_overwrite_guard import protect_catalog_segments
+    protected, blocked = protect_catalog_segments(
+        aligned.get("segments") or [], original.get("segments") or [],
+    )
+    aligned["segments"] = protected
     aligned["catalog_reference"] = _catalog_reference_summary(
         reference,
         status="audio_validated",
@@ -399,6 +436,10 @@ async def _maybe_apply_catalog_reference(
         normalization=normalization,
         effective_text_sha256=effective_text_sha256,
     )
+    if public_gate is not None:
+        aligned["catalog_reference"]["public_lyrics_gate"] = public_gate
+    if blocked:
+        aligned["catalog_reference"]["asr_overwrite_blocked"] = blocked
     return aligned
 
 
@@ -657,6 +698,30 @@ def _coverage_de(r) -> float | None:
         return None
 
 
+def _recover_asr_words_for_coverage(r) -> tuple[bool, list | None]:
+    """Reuse attested provider words already stored on the segments.
+
+    This does not call a recognizer and does not write the words back onto
+    the result, so a later timing pass cannot treat them as a new stream.
+    """
+    try:
+        from quality_rollout import detector_enabled
+        if not detector_enabled("A-EVIDENCE"):
+            return False, None
+        from quality_jobs import _attested_asr_context
+        context = _attested_asr_context((r or {}).get("segments") or [])
+        words = context.get("_asr_words") or None
+        if not words:
+            return False, None
+        return True, words
+    except Exception as exc:
+        logger.info(
+            "[COVERAGE] recuperación de palabras abstenida error_type=%s",
+            _safe_exception_code(exc),
+        )
+        return False, None
+
+
 def _medir_cobertura_final(r, job_id: str, antes_fmt: float | None,
                            audio_path: str = "", *, strip_internal: bool = True,
                            live_hint: bool = False, allow_timing_mutation: bool = True):
@@ -674,6 +739,13 @@ def _medir_cobertura_final(r, job_id: str, antes_fmt: float | None,
     _stem = None
     try:
         words = r.get("_asr_words")
+        recovered_words = False
+        if not words:
+            recovered_words, words = _recover_asr_words_for_coverage(r)
+        if recovered_words:
+            # Recovered words are a measurement input only. They must not
+            # reopen pitch-tail or any other timing mutation.
+            allow_timing_mutation = False
         if words:
             from audio_coverage import summarize
             _dur = None
@@ -865,17 +937,39 @@ def _medir_cobertura_final(r, job_id: str, antes_fmt: float | None,
                 logger.warning(
                     "[COVERAGE] el FORMATTER perdió %.0f%% del canto job=%s",
                     (antes_fmt - final) * 100, job_id)
+            if recovered_words:
+                c["asr_words_recovered"] = True
+                c["evidence_status"] = "available"
+                c["evidence_reason"] = None
             # Carteles vacíos: el defecto que no se pudo explicar en b3a51559.
             vacios = sum(1 for s in (r.get("segments") or [])
                          if isinstance(s, dict) and not (s.get("text") or "").strip())
             if vacios:
                 logger.warning("[COVERAGE] %d segmento(s) con TEXTO VACÍO "
                                "en la salida final job=%s", vacios, job_id)
+        else:
+            r.setdefault("postpass_stats", {})["coverage_final"] = {
+                "evidence_status": "not_evaluated",
+                "evidence_reason": "asr_words_unavailable",
+                "voiced_gaps_measured": False,
+            }
+            logger.info(
+                "[COVERAGE] sin palabras de ASR; evidencia NOT_EVALUATED job=%s",
+                job_id,
+            )
     except Exception as exc:
         logger.warning(
             "[COVERAGE] medición final falló error_type=%s job=%s",
             _safe_exception_code(exc), job_id,
         )
+        if isinstance(r, dict):
+            post = r.setdefault("postpass_stats", {})
+            if "coverage_final" not in post:
+                post["coverage_final"] = {
+                    "evidence_status": "error",
+                    "evidence_reason": "coverage_measurement_failed",
+                    "voiced_gaps_measured": False,
+                }
     finally:
         if strip_internal and isinstance(r, dict):
             r.pop("_asr_words", None)
@@ -1626,6 +1720,14 @@ async def _quality_gate_and_retry(r: dict, audio_path: str, job_id: str,
         # Evidencia por línea (observe/apply): queda en transcription_quality.
         final["voice_end_timing"] = dict(post["voice_end_timing"])
     final["metrics"] = final_metrics
+    try:
+        from quality_gate_a import attach_transcription_gate
+        attach_transcription_gate(final, result=r, job_id=job_id)
+    except Exception as exc:
+        logger.warning(
+            "[QUALITY-GATE] shadow abstained error_type=%s job=%s",
+            _safe_exception_code(exc), job_id,
+        )
     # Fase 5.2 (EVIDENCE_PERSIST_V2): señales por línea que hoy se tiran,
     # escritas sobre los segmentos finales antes de congelar la versión 0.
     # Solo agrega claves: segments_hash y las decisiones no cambian.

@@ -154,6 +154,7 @@ export default function CampaignDetailPage({ id }) {
   const report = useCampaignResource(`${prefix}report:${fullReport ? "full" : reportJob}`, ({ signal }) => campaignRequest(`${base}/creative/report${fullReport ? "?history_limit=50" : `?job_id=${encodeURIComponent(reportJob)}&history_limit=0`}`, { signal }), { enabled: fullReport || Boolean(reportJob), staleMs: 30000, pollMs: 0 });
 
   const canManage = Boolean(pipe.data?.can_manage);
+  const canReview = Boolean(pipe.data?.can_review || canManage);
   // Art-track campaigns delivered as files have no portal to send to.
   const portalSends = campaign?.destination_portal !== FILES_DESTINATION;
   const counts = pipe.data?.counts || {};
@@ -490,7 +491,7 @@ export default function CampaignDetailPage({ id }) {
               : view === "all" && canManage && lyric ? <Button size="sm" variant="primary" onClick={() => updateParams({ view: "config", section: "upload" }, { push: true })}>Subir audios</Button> : null} />} />
       </section>}
 
-    {view !== "config" && view !== "changes" && view !== "priority" && <BulkActionBar songs={selectedVisible} kind={kind} canManage={canManage} canEditPrompts={Boolean(pipe.data?.features?.bulk_prompts || creative.data?.features?.bulk_prompts)} portalSends={portalSends} hiddenCount={hiddenSelected} onClear={() => setSelected(new Set())} onAction={onBulk} />}
+    {view !== "config" && view !== "changes" && view !== "priority" && <BulkActionBar songs={selectedVisible} kind={kind} canManage={canManage} canReview={canReview} canEditPrompts={Boolean(pipe.data?.features?.bulk_prompts || creative.data?.features?.bulk_prompts)} portalSends={portalSends} hiddenCount={hiddenSelected} onClear={() => setSelected(new Set())} onAction={onBulk} />}
 
     {drawerSong && <SongDrawer song={drawerSong} kind={kind} campaignId={id} canManage={canManage} portalSends={portalSends}
       reviewerEnabled={campaign?.reviewer_campaign_status?.enabled === true}
@@ -545,9 +546,16 @@ export default function CampaignDetailPage({ id }) {
         const heldText = held.length
           ? ` No se enviaron ${held.length === 1 ? "1 canción" : `${held.length} canciones`} con pedidos del cliente más nuevos que su letra aprobada: ${held.map((entry) => entry.title || entry.job_id).join(", ")}.`
           : "";
+        const qualityHeld = operation.blocked_by_quality_gate || [];
+        const qualityText = qualityHeld.length
+          ? ` No se enviaron ${qualityHeld.length === 1 ? "1 canción" : `${qualityHeld.length} canciones`} por el control de calidad: ${qualityHeld.map((entry) => entry.message || entry.title || entry.job_id).join(" ")}`
+          : "";
+        const qualityWarnings = (operation.quality_gate_warnings || []).map((entry) => entry.message).filter(Boolean);
+        const warningText = qualityWarnings.length ? ` Aviso del control de calidad: ${qualityWarnings.join(" ")}` : "";
+        const caution = held.length || qualityHeld.length || qualityWarnings.length;
         setFlash(operation.scheduled === false
-          ? { tone: "warning", text: `El envío de ${target} quedó guardado, pero no pudimos ponerlo en cola. Usá «Reintentar» en el seguimiento del envío.${heldText}` }
-          : { tone: held.length ? "warning" : "success", text: `Envío iniciado para ${target}. Sigue en segundo plano.${heldText}` });
+          ? { tone: "warning", text: `El envío de ${target} quedó guardado, pero no pudimos ponerlo en cola. Usá «Reintentar» en el seguimiento del envío.${heldText}${qualityText}` }
+          : { tone: caution ? "warning" : "success", text: `Envío iniciado para ${target}. Sigue en segundo plano.${heldText}${qualityText}${warningText}` });
       }} />}
     {dialog?.type === "record" && <RecordDeliveryDialog campaignId={id} song={dialog.song} onClose={() => setDialog(null)} onDone={() => { setDialog(null); setFlash({ tone: "success", text: "Entrega registrada." }); void refresh(); }} />}
     {dialog?.type === "discard" && <DiscardDialog campaignId={id} songs={dialog.songs} mode={dialog.mode} onClose={() => setDialog(null)} onDone={(result) => {

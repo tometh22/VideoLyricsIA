@@ -4,6 +4,7 @@ export const PRODUCT_TABS = [
   { id: "hits_art", label: "HitsDeSiempre Art Tracks", channel: "hitsdesiempre", kind: "art_track" },
   { id: "rock_lyrics", label: "CancioneroRock Lyrics", channel: "cancionerorock", kind: "lyric_video" },
   { id: "rock_art", label: "CancioneroRock Art Tracks", channel: "cancionerorock", kind: "art_track" },
+  { id: "musica_lyrics", label: "MúsicaNuestra Lyrics", channel: "musicanuestra", kind: "lyric_video" },
 ];
 
 export function productForCampaign(campaign) {

@@ -28,6 +28,7 @@ from lyric_review import (
     build_review,
     fold,
     mode,
+    require_agreeing,
     required_for_scope,
     sound,
 )
@@ -354,7 +355,8 @@ def review_for_document(db, document, job=None, *, fetch_official: bool = True) 
     job_mode = effective_mode(job)
     if job_mode == "off":
         return {"schema": "lyric-review-v1", "mode": "off", "items": [],
-                "required_count": 0, "suggested_count": 0, "sources": {}, "risk": {}}
+                "required_count": 0, "suggested_count": 0, "sources": {}, "risk": {},
+                "require_agreeing": False}
     try:
         if job is None:
             from database import Job
@@ -396,19 +398,20 @@ def review_for_document(db, document, job=None, *, fetch_official: bool = True) 
             except Exception:  # pragma: no cover - medir nunca tumba el editor
                 logger.warning("[LYRIC-REVIEW] signal capture failed job=%s",
                                getattr(document, "job_id", None))
-        return {**cached, "mode": job_mode}
+        return {**cached, "mode": job_mode, "require_agreeing": require_agreeing()}
     except Exception:  # pragma: no cover - un detector nunca tumba el editor
         logger.exception("[LYRIC-REVIEW] review failed job=%s", getattr(document, "job_id", None))
         return {"schema": "lyric-review-v1", "mode": job_mode, "items": [],
                 "required_count": 0, "suggested_count": 0, "sources": {}, "risk": {},
-                "error": "unavailable"}
+                "require_agreeing": require_agreeing(), "error": "unavailable"}
 
 
 def pending_for(db, document, job=None, *, scope: str = "full") -> LyricReviewPending | None:
     """Compatibilidad con los callers de aprobación: en modo orientativo
     devuelve ``None`` sin calcular propuestas ni modificar la letra.
     """
-    if scope == "none" or effective_mode(job) != "enforce":
+    if scope == "none" or (effective_mode(job) == "off") or (
+            not require_agreeing() and effective_mode(job) != "enforce"):
         return None
     review = review_for_document(db, document, job)
     pending = required_for_scope(review, scope)

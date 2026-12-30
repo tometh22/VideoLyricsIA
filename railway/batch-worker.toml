@@ -1,4 +1,6 @@
 # Dedicated render capacity. It cannot consume interactive render queues.
+# Cold backup only: live production moved to OVH on 2026-12-01. Keep this
+# file deployable so Railway can be stood back up; it is not the live path.
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile.worker"

@@ -33,7 +33,7 @@ import { useLookVariant } from "../hooks/useLookVariant";
 import LookVariantPanel from "./LookVariantPanel";
 import { prettifySongTitle } from "../lib/prettifySongTitle";
 import { reseedPreservingIds, mintSegmentId } from "../lib/segmentIds";
-import { updateSegmentTiming } from "../lib/segmentWords";
+import { applyWordClock, updateSegmentTiming } from "../lib/segmentWords";
 import {
   clampBlockShiftDelta,
   shiftBlockWithinDuration,
@@ -57,7 +57,7 @@ import VersionHistory from "./VersionHistory";
 import WrapWarningDialog from "./WrapWarningDialog";
 import QualityProposalPanel from "./QualityProposalPanel";
 import LyricReviewPanel from "./LyricReviewPanel";
-import { applyReviewItem, dismissReviewItem, validItems } from "../lib/lyricReview";
+import { applyReviewItem, dismissReviewItem, requiredItemsForScope, validItems } from "../lib/lyricReview";
 import { findAlertLineIndex } from "../lib/heardWords";
 import CompleteReviewerCandidate from "./CompleteReviewerCandidate";
 import LocalGenlyModelCandidate from "./LocalGenlyModelCandidate";
@@ -775,6 +775,11 @@ export default function LyricsEditor({
   disableBeforeUnload = false,
   disableAutosave = false,
   submitLabel = null,
+  // Alcance de la aprobación que va a mandar el servidor: "full" en la
+  // revisión de letra, "none" si el edit no toca la letra, "missing_only"
+  // en un pedido de cambio. El guard de puntos pendientes sigue ese alcance.
+  lyricReviewScope = "full",
+  resolveLyricReviewScope = null,
   requireLineReview = false,
   preferApprovedVersion = false,
   // Optional audio peak envelope for the timeline waveform, fetched by the
@@ -3145,6 +3150,11 @@ export default function LyricsEditor({
     lyricReviewMode === "off" ? []
       : validItems(lyricReview?.items).filter((item) => !reviewResolvedIds.has(item.id))
   ), [lyricReview, lyricReviewMode, reviewResolvedIds]);
+  const pendingRequiredReviewItems = useMemo(
+    () => requiredItemsForScope(pendingReviewItems, lyricReviewScope),
+    [pendingReviewItems, lyricReviewScope],
+  );
+  const lyricReviewMustDecide = Boolean(lyricReview?.require_agreeing) && pendingRequiredReviewItems.length > 0;
   const lineIdForReviewItem = useCallback((item, segments = editedRef.current) => {
     const occurrence = item?.occurrences?.[0];
     if (!occurrence) return null;
@@ -3158,6 +3168,11 @@ export default function LyricsEditor({
     setReviewActiveSegId(id);
     if (scroll && id != null) rowRefs.current[id]?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }, [lineIdForReviewItem]);
+  const openPendingLyricReview = useCallback(() => {
+    reviewPanelRef.current?.openPending?.();
+    const first = pendingRequiredReviewItems[0] || pendingReviewItems[0];
+    if (first) activateReviewItem(first, { scroll: true });
+  }, [activateReviewItem, pendingRequiredReviewItems, pendingReviewItems]);
   const recordReviewDecision = useCallback((item, decision, next, lineIds = []) => {
     pushEditHistory();
     setEdited(next);
@@ -3716,22 +3731,24 @@ export default function LyricsEditor({
         }
         const fallback = planSegmentSplit({ ...seg, text: `${lineA} ${lineB}`, words: undefined }, { splitTokenIndex: tokA });
         if (!fallback) { result.push(seg); continue; }
-        result.push({
+        result.push(applyWordClock({
           ...segNoWords,
           _id: nextId++,
           segment_id: mintSegmentId(),
           text: lineA,
           start: fallback.a.start,
           end: fallback.a.end,
-        });
-        result.push({
+          words_stale: true,
+        }));
+        result.push(applyWordClock({
           ...segNoWords,
           _id: nextId++,
           segment_id: mintSegmentId(),
           text: lineB,
           start: fallback.b.start,
           end: fallback.b.end,
-        });
+          words_stale: true,
+        }));
       }
       return result.sort((a, b) => a.start - b.start);
     });
@@ -3740,7 +3757,7 @@ export default function LyricsEditor({
   const updateText = (id, text) => {
     pushEditHistory();
     markLinesReviewedByEdit(id);
-    setEdited((prev) => prev.map((seg) => (seg._id === id ? { ...seg, text } : seg)));
+    setEdited((prev) => prev.map((seg) => (seg._id === id ? applyWordClock({ ...seg, text }) : seg)));
   };
 
   // Called on blur of a line's text input. If the operator changed a line
@@ -3954,14 +3971,14 @@ export default function LyricsEditor({
       if (!plan) return prev; // never create an empty line
       const nextId1 = prev.reduce((m, s) => Math.max(m, s._id), -1) + 1;
       const { words: _parentWords, ...segNoWords } = seg;
-      const half = (newId, part) => ({
+      const half = (newId, part) => applyWordClock({
         ...segNoWords, _id: newId, segment_id: mintSegmentId(),
         text: part.text, start: part.start, end: part.end,
         ...(requireLineReview && plan.timing !== "words" ? {
           review: true,
           timing_validation: { status: "unvalidated", reason: "estimated_split" },
         } : {}),
-        ...(part.words ? { words: part.words } : {}),
+        ...(part.words ? { words: part.words } : { words_stale: true }),
       });
       return [
         ...prev.slice(0, idx), half(nextId1, plan.a), half(nextId1 + 1, plan.b),
@@ -4005,7 +4022,7 @@ export default function LyricsEditor({
       if (idx === -1 || idx >= prev.length - 1) return prev;
       // lib/splitWords.mergeLineRows: both lines' clocks (recovered from the
       // recognizer evidence when a row lost its `words`) travel together.
-      const merged = mergeLineRows(prev[idx], prev[idx + 1]);
+      const merged = applyWordClock(mergeLineRows(prev[idx], prev[idx + 1]));
       return [...prev.slice(0, idx), merged, ...prev.slice(idx + 2)];
     });
   };
@@ -4633,6 +4650,20 @@ export default function LyricsEditor({
       setLanguageResolutionOpen(true);
       return;
     }
+    const approvalReviewScope = typeof resolveLyricReviewScope === "function"
+      ? resolveLyricReviewScope(approvalSegments)
+      : lyricReviewScope;
+    const approvalRequiredItems = requiredItemsForScope(
+      pendingReviewItems, approvalReviewScope,
+    );
+    if (lyricReview?.require_agreeing && approvalRequiredItems.length > 0) {
+      openPendingLyricReview();
+      toast({
+        message: `Quedan ${approvalRequiredItems.length} ${approvalRequiredItems.length === 1 ? "punto" : "puntos"} de la revisión rápida por decidir. Elegí «Corregir» o «Dejar como está».`,
+        tone: "error",
+      });
+      return;
+    }
     if (editorV2Enabled && (!durableHydrated || durableEditor.loading)) {
       toast({ message: "Estamos cargando la última versión. Esperá un instante para aprobar.", tone: "info" });
       return;
@@ -4847,6 +4878,10 @@ export default function LyricsEditor({
       }
       if (approvalResult?.ok === false) {
         setIsDirty(true);
+        if (approvalResult.reason === "lyric_review_pending") {
+          if (approvalResult.lyricReview) durableEditor.updateDocument({ lyric_review: approvalResult.lyricReview });
+          openPendingLyricReview();
+        }
         toast({
           message: approvalResult.message
             || "No pudimos confirmar todavía. Tus cambios siguen en pantalla y se reintentarán al guardar.",
@@ -5315,7 +5350,7 @@ export default function LyricsEditor({
           </p>
           {referenceUnavailable ? (
             <p className="mt-3 rounded-lg bg-red-500/10 p-3 text-xs text-red-200 ring-1 ring-red-500/25">
-              No hubo hipótesis automática. Esta canción requiere revisión manual completa.
+              No hay hipótesis automática para este audio. Revisá todas las líneas contra la canción antes de aprobar.
             </p>
           ) : referenceLyrics ? (
             <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-black/20 p-3 text-xs leading-5 text-ink-secondary">{referenceLyrics}</pre>
@@ -5677,6 +5712,7 @@ export default function LyricsEditor({
           canUndo={reviewDecisions.length > 0}
           onActivate={activateReviewItem}
           onOpenOfficial={editorRequest ? openPasteLyrics : null}
+          forceOpen={lyricReviewMustDecide}
         />
       )}
 

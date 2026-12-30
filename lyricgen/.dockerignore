@@ -3,6 +3,11 @@
 **/.DS_Store
 **/node_modules
 **/dist
+# jassub vendido publica su runtime en vendor/jassub/dist. Sin esta
+# excepción el contexto de lyricgen/Dockerfile no incluye el entrypoint,
+# los workers ni el WASM, y el build del frontend en la imagen falla.
+!frontend/vendor/jassub/dist
+!frontend/vendor/jassub/dist/**
 **/venv
 **/.env
 **/outputs/*

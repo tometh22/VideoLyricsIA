@@ -13,7 +13,7 @@ inline → sync legacy. Si devuelve {status: "transcribing_queued"} → async.
 
 USO:
   python3 scripts/smoke_transcribe_ab.py \\
-    --api https://api-staging-9b82.up.railway.app \\
+    --api https://api-staging.genly.pro \\
     --user TUUSER --password TUPASS \\
     --dir ~/Downloads \\
     --max 20 \\

@@ -793,6 +793,113 @@ def _overlay_graph(*, blend: str, opacity: float,
     )
 
 
+# Displacement fields for heatwave and liquid_glass. Each term is
+# (axis, expression): the expression is centered on 128 (displace's zero)
+# and varies along only one axis. 'y' depends on Y, 'x' depends on X.
+# Keeping the terms separate is what makes the strip evaluation below
+# exact — a summed expression such as liquid_glass's X map is rebuilt
+# with grainmerge (A+B-128).
+_HEATWAVE_X_TERMS = (
+    ("y", "128+11*sin(2*PI*(Y/H*5-T*0.45))"),
+)
+_HEATWAVE_Y_TERMS = (
+    ("x", "128+3*cos(2*PI*(X/W*2+T*0.20))"),
+)
+_LIQUID_GLASS_X_TERMS = (
+    ("y", "128+15*sin(2*PI*(Y/H+T*0.22))"),
+    ("x", "128+5*sin(2*PI*(X/W*2-T*0.10))"),
+)
+_LIQUID_GLASS_Y_TERMS = (
+    ("x", "128+7*cos(2*PI*(X/W+T*0.15))"),
+)
+
+
+def _replicate_axis_map(in_label: str, expr: str, vary: str,
+                        width: int, height: int, out_label: str) -> str:
+    """Evaluate one displacement term on a 2px strip and replicate it.
+
+    A full-frame ``geq`` re-parses a sin/cos at every pixel of every plane
+    on every frame. On a 5-minute 1080p libass render that alone blows the
+    1800s budget. These terms do not vary on one axis, so the same bytes
+    come out of a strip that is full-resolution on the varying axis and 2px
+    on the other. Nearest-neighbor scale then repeats that strip across the
+    frame. Because both columns (or rows) hold the same geq sample, the
+    upscale is an exact copy — not a resampled approximation.
+    ``T`` still comes from the background frame, so the motion stays in
+    seconds at whatever fps the clip actually is (including 23.976).
+    """
+    if vary == "y":
+        thin_w, thin_h = 2, height
+    elif vary == "x":
+        thin_w, thin_h = width, 2
+    else:
+        raise ValueError(f"displacement axis must be 'x' or 'y', got {vary!r}")
+    return (
+        f"[{in_label}]scale={thin_w}:{thin_h}:flags=neighbor,format=gray,"
+        f"geq=lum='{expr}',"
+        f"scale={width}:{height}:flags=neighbor,format=gbrp[{out_label}]"
+    )
+
+
+def _grainmerge_maps(labels: list[str], out_label: str) -> str:
+    """Add 128-centered maps. ``grainmerge`` is A+B-128, i.e. the sum of
+    two already-centered displacements. Truncating each term to a byte
+    before the add (instead of truncating the sum, as one geq would) moves
+    the result by at most one level.
+    """
+    if len(labels) == 1:
+        if labels[0] == out_label:
+            return ""
+        return f"[{labels[0]}]null[{out_label}]"
+    parts: list[str] = []
+    current = labels[0]
+    for index, nxt in enumerate(labels[1:]):
+        dest = out_label if index == len(labels) - 2 else f"{out_label}_{index}"
+        parts.append(f"[{current}][{nxt}]blend=all_mode=grainmerge[{dest}]")
+        current = dest
+    return ";".join(parts)
+
+
+def _separable_displace_graph(
+    *,
+    tag: str,
+    x_terms: tuple[tuple[str, str], ...],
+    y_terms: tuple[tuple[str, str], ...],
+    width: int,
+    height: int,
+    warped_label: str,
+) -> str:
+    """Consume ``[bg]`` and write a displaced frame at ``warped_label``.
+
+    ``x_terms`` build the horizontal displace map, ``y_terms`` the vertical
+    one. Each term is ``(axis, geq expression)``.
+    """
+    inputs = [f"{tag}src"]
+    inputs += [f"{tag}x{i}" for i in range(len(x_terms))]
+    inputs += [f"{tag}y{i}" for i in range(len(y_terms))]
+    parts = ["[bg]split=" + str(len(inputs)) + "".join(f"[{name}]" for name in inputs)]
+    x_labels: list[str] = []
+    for i, (vary, expr) in enumerate(x_terms):
+        label = f"{tag}xm" if len(x_terms) == 1 else f"{tag}xm{i}"
+        parts.append(_replicate_axis_map(f"{tag}x{i}", expr, vary, width, height, label))
+        x_labels.append(label)
+    y_labels: list[str] = []
+    for i, (vary, expr) in enumerate(y_terms):
+        label = f"{tag}ym" if len(y_terms) == 1 else f"{tag}ym{i}"
+        parts.append(_replicate_axis_map(f"{tag}y{i}", expr, vary, width, height, label))
+        y_labels.append(label)
+    merged_x = _grainmerge_maps(x_labels, f"{tag}xm")
+    merged_y = _grainmerge_maps(y_labels, f"{tag}ym")
+    if merged_x:
+        parts.append(merged_x)
+    if merged_y:
+        parts.append(merged_y)
+    parts.append(
+        f"[{tag}src][{tag}xm][{tag}ym]displace=edge=mirror[{warped_label}]"
+    )
+    return ";".join(parts)
+
+
 def _pixel_transform_graph(effect: str, width: int, height: int) -> str:
     """Photo-derived compositor graph from prepared ``[bg]`` + ``[fx]``.
 
@@ -809,27 +916,31 @@ def _pixel_transform_graph(effect: str, width: int, height: int) -> str:
     pulse_w = max(2, width - pulse_shift)
 
     if effect == "liquid_glass":
-        xmap = (
-            "128+15*sin(2*PI*(Y/H+T*0.22))"
-            "+5*sin(2*PI*(X/W*2-T*0.10))"
-        )
-        ymap = "128+7*cos(2*PI*(X/W+T*0.15))"
+        # X map is the sum of a vertical wave and a horizontal wave. Each is
+        # evaluated on its own strip and added with grainmerge, which stays
+        # within one level of the old single geq of (128 + a + b).
         return (
-            "[bg]split=3[liqsrc][liqx][liqy];"
-            f"[liqx]geq=r='{xmap}':g='{xmap}':b='{xmap}'[liqxm];"
-            f"[liqy]geq=r='{ymap}':g='{ymap}':b='{ymap}'[liqym];"
-            "[liqsrc][liqxm][liqym]displace=edge=mirror[liq];"
-            "[liq][fx]blend=all_mode=screen:all_opacity=0.34:shortest=1[bl]"
+            _separable_displace_graph(
+                tag="liq",
+                x_terms=_LIQUID_GLASS_X_TERMS,
+                y_terms=_LIQUID_GLASS_Y_TERMS,
+                width=width,
+                height=height,
+                warped_label="liq",
+            )
+            + ";[liq][fx]blend=all_mode=screen:all_opacity=0.34:shortest=1[bl]"
         )
     if effect == "heatwave":
-        xmap = "128+11*sin(2*PI*(Y/H*5-T*0.45))"
-        ymap = "128+3*cos(2*PI*(X/W*2+T*0.20))"
         return (
-            "[bg]split=3[heatsrc][heatx][heaty];"
-            f"[heatx]geq=r='{xmap}':g='{xmap}':b='{xmap}'[heatxm];"
-            f"[heaty]geq=r='{ymap}':g='{ymap}':b='{ymap}'[heatym];"
-            "[heatsrc][heatxm][heatym]displace=edge=mirror[warped];"
-            "[warped][fx]blend=all_mode=screen:all_opacity=0.26:shortest=1[bl]"
+            _separable_displace_graph(
+                tag="heat",
+                x_terms=_HEATWAVE_X_TERMS,
+                y_terms=_HEATWAVE_Y_TERMS,
+                width=width,
+                height=height,
+                warped_label="warped",
+            )
+            + ";[warped][fx]blend=all_mode=screen:all_opacity=0.26:shortest=1[bl]"
         )
     if effect == "rgb_glitch":
         return (
