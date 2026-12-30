@@ -336,6 +336,50 @@ def _upload_deliverables_to_r2(job_id: str, job_dir: str, files: dict) -> dict:
     return out
 
 
+def _invalidate_stale_prores_after_retry(job_id: str, job_dir: str) -> None:
+    """Drop ProRes derivatives that belong to the cut a retry just replaced.
+
+    /retry keeps ``s3_keys`` so a failed attempt can still serve the previous
+    MP4, short, thumbnail and master. Once the new lyric_video.mp4 is on R2,
+    those ``umg_master`` / ``umg_short`` keys still point at the previous
+    cut: the .mov is lazy-transcoded and this render does not rewrite it.
+    ``check_prores_readiness`` would then answer READY_R2 and
+    ``/download/{job_id}/umg_master`` would serve the old master.
+
+    Call this only after the new MP4 upload succeeded. A failed retry must
+    leave the previous keys untouched.
+    """
+    for file_type in ("umg_master", "umg_short"):
+        stale = os.path.join(job_dir, _DELIVERABLE_FILENAMES[file_type])
+        if os.path.exists(stale):
+            try:
+                os.unlink(stale)
+            except OSError as exc:
+                logger.warning(
+                    "[PIPELINE] could not drop stale %s job=%s: %s",
+                    stale, job_id, exc,
+                )
+    try:
+        from jobs import remove_s3_keys
+        remove_s3_keys(job_id, ["umg_master", "umg_short"])
+    except Exception as exc:
+        _raise_if_job_timeout(exc)
+        logger.warning(
+            "[PIPELINE] prores s3_keys invalidation skipped job=%s: %s",
+            job_id, exc,
+        )
+    try:
+        from queue_jobs import cancel_rq_job
+        for file_type in ("umg_master", "umg_short"):
+            cancel_rq_job(f"prewarm:{job_id}:{file_type}")
+    except Exception as exc:
+        _raise_if_job_timeout(exc)
+        logger.warning(
+            "[PIPELINE] prores prewarm cancel skipped job=%s: %s",
+            job_id, exc,
+        )
+
+
 def _drop_stale_canvas_keys(job_id: str, uploaded: dict | None) -> None:
     """Saca de `s3_keys` todo Canvas que ESTE render no subió.
 
@@ -2909,6 +2953,11 @@ def run_pipeline(job_id: str, mp3_path: str, artist: str, style: str,
         # El Canvas se expone desde s3_keys: que no sobreviva uno que este
         # render no produjo (ver _drop_stale_canvas_keys).
         _drop_stale_canvas_keys(job_id, _uploaded_keys)
+        # The new MP4 is durable. Only now may a retry drop the previous
+        # cut's ProRes keys. Doing it earlier would leave a failed retry
+        # unable to serve the master the operator already had.
+        if from_retry and _uploaded_keys.get("video"):
+            _invalidate_stale_prores_after_retry(job_id, job_dir)
 
         # Drop intermediate files (looped backgrounds, gradient fallbacks).
         # Deliverables are already removed above when R2 was used.

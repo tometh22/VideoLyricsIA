@@ -63,6 +63,8 @@ def test_retry_keeps_the_previous_cut_until_the_new_render_succeeds(
         "video": f"outputs/{job_id}/lyric_video.mp4",
         "short": f"outputs/{job_id}/short.mp4",
         "thumbnail": f"outputs/{job_id}/thumbnail.jpg",
+        "umg_master": f"outputs/{job_id}/umg_master.mov",
+        "umg_short": f"outputs/{job_id}/umg_short.mov",
     }
     db.commit()
 
@@ -84,6 +86,8 @@ def test_retry_keeps_the_previous_cut_until_the_new_render_succeeds(
     assert fresh.short_url.endswith("short.mp4")
     assert fresh.thumbnail_url.endswith("thumbnail.jpg")
     assert fresh.s3_keys["video"].endswith("lyric_video.mp4")
+    assert fresh.s3_keys["umg_master"].endswith("umg_master.mov")
+    assert fresh.s3_keys["umg_short"].endswith("umg_short.mov")
     event = (
         db.query(JobOutboxEvent)
         .filter(JobOutboxEvent.job_id == job_id)
